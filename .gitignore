@@ -1,0 +1,25 @@
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.DS_Store
+
+# Model weights
+*.pt
+weights/
+
+# Datasets and recordings
+custom_dataset/
+*.mp4
+*.mov
+
+# Generated debug images
+matches*.jpg
+*_detected.jpg
+robot_snap_*.jpg
+snapshot_*.jpg
+
+*.JPG
+detection_memory.json
+face_landmarker.task
