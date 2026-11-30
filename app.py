@@ -913,6 +913,22 @@ def main():
     print("  🤖 ROBOT VISION & AUTONOMOUS AGENT CONSOLE — PRO 30+ FPS ENGINE")
     print("=" * 72)
 
+    # Start HTTP server immediately so port 5050 is available instantly
+    from werkzeug.serving import make_server
+
+    def start_http(host_addr):
+        try:
+            srv = make_server(host_addr, 5050, app, threaded=True)
+            srv.serve_forever()
+        except Exception as e:
+            print(f"[HTTP] {host_addr}:5050 notice: {e}")
+
+    threading.Thread(target=start_http, args=("0.0.0.0",), daemon=True).start()
+    threading.Thread(target=start_http, args=("127.0.0.1",), daemon=True).start()
+    threading.Thread(target=start_http, args=("::1",), daemon=True).start()
+
+    print("\n  🌐 Web Console Ready Instantly: http://localhost:5050\n")
+
     device = "mps"
     fusion_detector = FusionDetector(
         base_dir=BASE_DIR,
@@ -940,20 +956,6 @@ def main():
         print("ERROR: Cannot open camera! Please verify macOS Camera permissions.")
         sys.exit(1)
     print("[Camera] Camera open and streaming at 1280x720!")
-
-    from werkzeug.serving import make_server
-
-    def start_http(host_addr):
-        try:
-            srv = make_server(host_addr, 5050, app, threaded=True)
-            srv.serve_forever()
-        except Exception as e:
-            print(f"[HTTP] {host_addr}:5050 notice: {e}")
-
-    threading.Thread(target=start_http, args=("0.0.0.0",), daemon=True).start()
-    threading.Thread(target=start_http, args=("::1",), daemon=True).start()
-
-    print("\n  🌐 Web Console Ready: http://localhost:5050\n")
 
     # Shared queues/flags for asynchronous workers
     async_lock = threading.Lock()
