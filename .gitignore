@@ -23,3 +23,8 @@ snapshot_*.jpg
 *.JPG
 detection_memory.json
 face_landmarker.task
+
+# Custom training data and model outputs
+datasets/
+runs/
+*.zip

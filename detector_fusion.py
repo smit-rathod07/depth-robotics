@@ -16,7 +16,7 @@ import os
 import threading
 import numpy as np
 import torch
-from ultralytics import YOLO, YOLOWorld
+from ultralytics import YOLO, YOLOWorld, YOLOE
 
 
 SYNONYM_GROUPS = [
@@ -27,6 +27,12 @@ SYNONYM_GROUPS = [
     {"book", "notebook"},
     {"laptop", "trackpad"},  # keep separate unless >0.75 overlap
 ]
+
+SCENE_NOISE_LABELS = {
+    "room", "home interior", "interior", "laboratory", "office", "bedroom",
+    "living room", "kitchen", "wall", "ceiling", "floor", "lighting",
+    "background", "space", "hallway", "corridor", "building", "house",
+}
 
 
 def _box_iou(a: list[int], b: list[int]) -> float:
@@ -68,10 +74,12 @@ class FusionDetector:
         self.device = device if (device == "mps" and torch.backends.mps.is_available()) else "cpu"
         self.use_half = (self.device == "mps")
         self.speed_mode = speed_mode if speed_mode in ("fluent", "precision") else "fluent"
+        self.detector_profile = "universal"  # "universal" (4585+80+world+custom) | "general_only" | "custom_only"
         self.lock = threading.Lock()
         self._pending_classes: list[str] | None = None
         self._frame_idx = 0
         self._cached_world_res = None
+        self._cached_yoloe_res = None
 
         coco_path = os.path.join(base_dir, "yolo11m.pt")
         if not os.path.exists(coco_path):
@@ -84,10 +92,20 @@ class FusionDetector:
         self.large_world_path = large_world if os.path.exists(large_world) else small_world
 
         world_path = self.small_world_path if self.speed_mode == "fluent" else self.large_world_path
-        print(f"[Fusion] Loading {os.path.basename(coco_path)} + {os.path.basename(world_path)} ({self.speed_mode} mode on {self.device})...")
+        print(f"[Fusion] Loading {os.path.basename(coco_path)} + {os.path.basename(world_path)} + YOLOE-PF 4,585-class ({self.speed_mode} mode on {self.device})...")
         self.coco_model = YOLO(coco_path)
         self.world_model = YOLOWorld(world_path)
         self.coco_names_set = {str(v).lower() for v in self.coco_model.names.values()}
+
+        # Prompt-Free YOLOE (4,585 living + non-living categories)
+        self.yoloe_model: YOLOE | None = None
+        yoloe_path = os.path.join(base_dir, "yoloe-11s-seg-pf.pt")
+        if not os.path.exists(yoloe_path):
+            yoloe_path = "yoloe-11s-seg-pf.pt"
+        try:
+            self.yoloe_model = YOLOE(yoloe_path)
+        except Exception as e:
+            print(f"[Fusion] YOLOE-PF optional load notice: {e}")
 
         self.active_world_classes = self._filter_world_classes(initial_custom_classes)
         self.world_model.set_classes(self.active_world_classes)
@@ -95,16 +113,29 @@ class FusionDetector:
         dummy = np.zeros((384, 384, 3), dtype=np.uint8)
         self.coco_model.predict(dummy, device=self.device, imgsz=384, half=self.use_half, verbose=False)
         self.world_model.predict(dummy, device=self.device, imgsz=384, verbose=False)
+        if self.yoloe_model is not None:
+            self.yoloe_model.predict(dummy, device=self.device, imgsz=384, verbose=False)
 
         self.custom_model: YOLO | None = None
-        custom_path = os.path.join(base_dir, "custom_yolo.pt")
-        if os.path.exists(custom_path):
-            self.load_custom_model(custom_path)
+        for cand_pt in (
+            os.path.join(base_dir, "custom_yolo.pt"),
+            os.path.join(base_dir, "weights", "everyday_best.pt"),
+        ):
+            if os.path.exists(cand_pt):
+                self.load_custom_model(cand_pt)
+                break
 
         print(
-            f"[Fusion] Ready! Mode={self.speed_mode}, COCO=80 classes, World={len(self.active_world_classes)} classes"
+            f"[Fusion] Ready! Mode={self.speed_mode}, COCO=80, YOLOE-PF={len(self.yoloe_model.names) if self.yoloe_model else 0}, "
+            f"World={len(self.active_world_classes)}"
             + (", Custom=ACTIVE" if self.custom_model else "")
         )
+
+    def set_detector_profile(self, profile: str) -> str:
+        if profile in ("universal", "general_only", "custom_only"):
+            with self.lock:
+                self.detector_profile = profile
+        return self.detector_profile
 
     def set_speed_mode(self, mode: str) -> str:
         mode = "precision" if mode == "precision" else "fluent"
@@ -172,47 +203,78 @@ class FusionDetector:
 
             coco_sz = 384 if self.speed_mode == "fluent" else 512
             world_sz = 384 if self.speed_mode == "fluent" else 448
-            world_stride = 3 if self.speed_mode == "fluent" else 2
+            prof = self.detector_profile
+            slot = self._frame_idx % 4  # Rotate secondary experts evenly so MPS never stalls!
 
-            coco_res = self.coco_model.predict(
-                bgr_frame,
-                device=self.device,
-                conf=floor_conf,
-                iou=0.45,
-                imgsz=coco_sz,
-                half=self.use_half,
-                verbose=False,
-            )[0]
+            coco_res = None
+            world_res = None
+            yoloe_res = None
+            custom_res = None
 
-            should_run_world = (
-                run_world
-                if run_world is not None
-                else (self._cached_world_res is None or (self._frame_idx % world_stride == 0))
-            )
-            if should_run_world:
-                self._cached_world_res = self.world_model.predict(
+            if prof in ("universal", "general_only"):
+                coco_res = self.coco_model.predict(
                     bgr_frame,
                     device=self.device,
                     conf=floor_conf,
                     iou=0.45,
-                    imgsz=world_sz,
-                    verbose=False,
-                )[0]
-            world_res = self._cached_world_res
-
-            custom_res = (
-                self.custom_model.predict(
-                    bgr_frame,
-                    device=self.device,
-                    conf=max(0.28, conf_threshold),
-                    iou=0.45,
-                    imgsz=416,
+                    imgsz=coco_sz,
                     half=self.use_half,
                     verbose=False,
                 )[0]
-                if self.custom_model is not None
-                else None
-            )
+
+            if prof == "universal":
+                # Rotate 1 secondary expert per cycle in fluent mode for constant ~60ms cadence
+                run_w_now = (run_world is True) or (self._cached_world_res is None) or (
+                    (slot == 1) if self.speed_mode == "fluent" else (slot in (1, 3))
+                )
+                if run_w_now:
+                    self._cached_world_res = self.world_model.predict(
+                        bgr_frame,
+                        device=self.device,
+                        conf=floor_conf,
+                        iou=0.45,
+                        imgsz=world_sz,
+                        verbose=False,
+                    )[0]
+                world_res = self._cached_world_res
+
+                if self.yoloe_model is not None:
+                    run_oe_now = (self._cached_yoloe_res is None) or (
+                        (slot == 3) if self.speed_mode == "fluent" else (slot == 2)
+                    )
+                    if run_oe_now:
+                        self._cached_yoloe_res = self.yoloe_model.predict(
+                            bgr_frame,
+                            device=self.device,
+                            conf=max(0.30, conf_threshold),
+                            iou=0.45,
+                            imgsz=384 if self.speed_mode == "fluent" else 448,
+                            verbose=False,
+                        )[0]
+                    yoloe_res = self._cached_yoloe_res
+
+            if prof == "custom_only" and self.custom_model is not None:
+                custom_res = self.custom_model.predict(
+                    bgr_frame,
+                    device=self.device,
+                    conf=max(0.25, conf_threshold),
+                    iou=0.45,
+                    imgsz=384 if self.speed_mode == "fluent" else 448,
+                    half=self.use_half,
+                    verbose=False,
+                )[0]
+            elif prof == "universal" and self.custom_model is not None:
+                if slot in (0, 2) or self.speed_mode == "precision":
+                    self._cached_custom_res = self.custom_model.predict(
+                        bgr_frame,
+                        device=self.device,
+                        conf=max(0.28, conf_threshold),
+                        iou=0.45,
+                        imgsz=384 if self.speed_mode == "fluent" else 448,
+                        half=self.use_half,
+                        verbose=False,
+                    )[0]
+                custom_res = getattr(self, "_cached_custom_res", None)
 
         def collect(res, names_map, source_tag: str, bonus: float = 0.0):
             if res is None or res.boxes is None or len(res.boxes) == 0:
@@ -220,9 +282,16 @@ class FusionDetector:
             boxes = res.boxes.xyxy.cpu().numpy()
             confs = res.boxes.conf.cpu().numpy()
             cls_ids = res.boxes.cls.cpu().numpy().astype(int)
+            fh_frame, fw_frame = bgr_frame.shape[:2]
+            frame_area = float(max(1, fh_frame * fw_frame))
             for box, conf, cid in zip(boxes, confs, cls_ids):
                 x1, y1, x2, y2 = map(int, box)
                 raw_label = str(names_map[cid])
+                rl_low = raw_label.lower().strip()
+                if source_tag == "yoloe-4585":
+                    box_area = float(max(1, (x2 - x1) * (y2 - y1)))
+                    if rl_low in SCENE_NOISE_LABELS or (rl_low != "person" and box_area > 0.70 * frame_area):
+                        continue
                 display_label = memory.resolve_label(raw_label)
                 c_val = float(conf)
                 matched_id = None
@@ -246,9 +315,11 @@ class FusionDetector:
                     "box": [x1, y1, x2, y2],
                 })
 
-        collect(custom_res, self.custom_model.names if self.custom_model else {}, "custom", bonus=0.20)
-        collect(coco_res, self.coco_model.names, "coco-11m", bonus=0.05)
-        collect(world_res, self.world_model.names, "world-s" if self.speed_mode == "fluent" else "world-l", bonus=0.0)
+        collect(custom_res, self.custom_model.names if self.custom_model else {}, "custom", bonus=0.22)
+        collect(coco_res, self.coco_model.names, "coco-11m", bonus=0.06)
+        collect(world_res, self.world_model.names, "world-s" if self.speed_mode == "fluent" else "world-l", bonus=0.02)
+        if yoloe_res is not None and self.yoloe_model is not None:
+            collect(yoloe_res, self.yoloe_model.names, "yoloe-4585", bonus=0.0)
 
         candidates.sort(key=lambda d: d["rank_score"], reverse=True)
         fused: list[dict] = []

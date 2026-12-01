@@ -1,122 +1,294 @@
 """
-Live Sample Capture & Custom YOLO Fine-Tuning Pipeline
-======================================================
-Allows the user to teach the robot new/hard objects directly from the webcam:
-  1. Depth- & YOLO-assisted foreground auto-boxing captures clean YOLO-format
-     images + labels into `custom_dataset/`.
-  2. Fine-tunes YOLO11 (`yolo11n.pt` / `yolo11s.pt`) on Apple MPS in background
-     and outputs `custom_yolo.pt` for hot-reloading into live detection.
+Human-in-the-Loop Correction Loop & YOLO Fine-Tuning Manager
+==============================================================
+Implements the 5-stage Active Learning Cycle in `datasets/everyday_objects/`:
+  1. Camera Input & Staged Capture -> proposes candidate boxes for HUMAN REVIEW
+     (NEVER auto-trains directly on unverified model predictions).
+  2. Human Verification & Correction -> user draws missed boxes, relabels wrong
+     classes, deletes false positives, or saves Hard Negatives (0 boxes),
+     tagged by Condition (angle, lighting, occlusion, distance, blur, clutter, negative).
+  3. Leakage-Free 70/20/10 Split -> assigns train / val / test by session key
+     (near-identical burst frames stay in the same split!).
+  4. Structured Correction Log -> records Image | Mistake | Correction in
+     `correction_log.json` and `correction_log.csv`.
+  5. Fine-Tuning & Unseen Test Benchmark -> delegates to `train.run_training_pipeline`
+     and hot-reloads `weights/everyday_best.pt` into live FusionDetector.
 """
 
+import csv
 import json
 import os
 import threading
 import time
+import zlib
 import cv2
 import numpy as np
-import torch
-from ultralytics import YOLO
+from train import EVERYDAY_CLASSES, run_training_pipeline
 
 
 class CustomFineTuner:
-    """Manages webcam dataset capture and background YOLO11 fine-tuning."""
+    """Manages staged review, correction dataset curation, and background YOLO fine-tuning."""
 
     def __init__(self, base_dir: str, on_model_ready=None):
         self.base_dir = base_dir
-        self.dataset_dir = os.path.join(base_dir, "custom_dataset")
-        self.images_dir = os.path.join(self.dataset_dir, "images", "train")
-        self.labels_dir = os.path.join(self.dataset_dir, "labels", "train")
-        self.meta_path = os.path.join(self.dataset_dir, "classes.json")
-        self.yaml_path = os.path.join(self.dataset_dir, "data.yaml")
-        self.output_weights = os.path.join(base_dir, "custom_yolo.pt")
         self.on_model_ready = on_model_ready
+        self.dataset_dir = os.path.join(base_dir, "datasets", "everyday_objects")
+        self.yaml_path = os.path.join(self.dataset_dir, "data.yaml")
+        self.log_json_path = os.path.join(self.dataset_dir, "correction_log.json")
+        self.log_csv_path = os.path.join(self.dataset_dir, "correction_log.csv")
+        self.metrics_path = os.path.join(self.dataset_dir, "benchmark_metrics.json")
+        self.output_weights = os.path.join(base_dir, "weights", "everyday_best.pt")
 
-        os.makedirs(self.images_dir, exist_ok=True)
-        os.makedirs(self.labels_dir, exist_ok=True)
+        for sub in ("train", "val", "test", "staging"):
+            os.makedirs(os.path.join(self.dataset_dir, "images", sub), exist_ok=True)
+            os.makedirs(os.path.join(self.dataset_dir, "labels", sub), exist_ok=True)
 
         self.lock = threading.Lock()
-        self.classes: list[str] = []
-        self.sample_counts: dict[str, int] = {}
+        self.classes: list[str] = list(EVERYDAY_CLASSES)
+        self.correction_logs: list[dict] = []
+        self.staging_frames: dict[str, dict] = {}
         self.status = {
-            "state": "idle",        # idle | training | ready | error
-            "message": "Hold an object close and click Capture to build your custom dataset.",
+            "state": "idle",
+            "message": "Grab a frame, review/correct boxes manually, then fine-tune.",
             "epoch": 0,
             "total_epochs": 25,
-            "has_custom_model": os.path.exists(self.output_weights),
+            "has_custom_model": os.path.exists(self.output_weights) or os.path.exists(os.path.join(base_dir, "custom_yolo.pt")),
+            "benchmark": self._load_benchmark(),
         }
-        self._load_meta()
+        self._ensure_yaml()
+        self._load_logs()
 
-    def _load_meta(self) -> None:
-        if os.path.exists(self.meta_path):
+    def _ensure_yaml(self) -> None:
+        names_yaml = "\n".join(f"  {i}: {c}" for i, c in enumerate(self.classes))
+        content = (
+            f"path: {self.dataset_dir}\n"
+            f"train: images/train\n"
+            f"val: images/val\n"
+            f"test: images/test\n\n"
+            f"names:\n{names_yaml}\n"
+        )
+        with open(self.yaml_path, "w") as f:
+            f.write(content)
+
+    def _load_logs(self) -> None:
+        if os.path.exists(self.log_json_path):
             try:
-                with open(self.meta_path, "r") as f:
-                    d = json.load(f)
-                self.classes = list(d.get("classes", []))
-                self.sample_counts = dict(d.get("counts", {}))
+                with open(self.log_json_path, "r") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    self.correction_logs = data
             except Exception:
-                pass
+                self.correction_logs = []
 
-    def _save_meta(self) -> None:
-        with open(self.meta_path, "w") as f:
-            json.dump({"classes": self.classes, "counts": self.sample_counts}, f, indent=2)
+    def _load_benchmark(self) -> dict | None:
+        if os.path.exists(self.metrics_path):
+            try:
+                with open(self.metrics_path, "r") as f:
+                    return json.load(f)
+            except Exception:
+                return None
+        return None
+
+    def _persist_logs(self) -> None:
+        with open(self.log_json_path, "w") as f:
+            json.dump(self.correction_logs, f, indent=2)
+        with open(self.log_csv_path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["id", "timestamp", "image", "split", "condition", "mistake", "correction", "num_boxes", "labels"])
+            for row in self.correction_logs:
+                writer.writerow([
+                    row.get("id", ""),
+                    row.get("timestamp", ""),
+                    row.get("image", ""),
+                    row.get("split", ""),
+                    row.get("condition", ""),
+                    row.get("mistake", ""),
+                    row.get("correction", ""),
+                    row.get("num_boxes", 0),
+                    ",".join(row.get("labels", [])),
+                ])
 
     @staticmethod
-    def auto_foreground_box(
-        bgr_frame: np.ndarray,
-        depth_map: np.ndarray | None,
-        detections: list[dict],
-        target_label: str,
-    ) -> list[int]:
+    def choose_split_for_session(session_key: str, requested_split: str = "auto") -> str:
         """
-        Propose the best bounding box for the object being held up:
-          1. If a detector box already matches `target_label` near center, use it.
-          2. Otherwise, use Depth Anything V2 to segment the closest foreground
-             object inside the central capture window.
-          3. Fallback to a clean central ROI box.
+        Group-aware 70/20/10 splitter: assigns split deterministically per session_key
+        so consecutive webcam frames from the same burst stay together (no leakage).
+        """
+        req = (requested_split or "auto").lower().strip()
+        if req in ("train", "val", "test"):
+            return req
+        bucket = zlib.crc32(session_key.encode("utf-8")) % 10
+        if bucket < 7:
+            return "train"
+        if bucket < 9:
+            return "val"
+        return "test"
+
+    def stage_frame_for_review(self, bgr_frame: np.ndarray, predictions: list[dict]) -> dict:
+        """
+        Stage one live camera frame + proposed YOLO boxes for human inspection.
+        Nothing enters train/val/test until the user explicitly verifies/corrects it.
         """
         h, w = bgr_frame.shape[:2]
-        lbl = target_label.strip().lower()
+        frame_id = f"cap_{int(time.time() * 1000)}"
+        img_path = os.path.join(self.dataset_dir, "images", "staging", f"{frame_id}.jpg")
+        cv2.imwrite(img_path, bgr_frame)
 
-        # 1. Existing matching box near center
-        center_matches = [
-            d for d in detections
-            if d["label"].lower() == lbl and 0.15 <= d.get("cx_norm", 0.5) <= 0.85
-        ]
-        if center_matches:
-            best = max(center_matches, key=lambda d: d["confidence"])
-            return list(best["box"])
+        proposals = []
+        cls_map = {c.lower(): i for i, c in enumerate(self.classes)}
+        for d in predictions or []:
+            lbl = str(d.get("label", "")).lower().strip()
+            # Map common synonyms/COCO aliases smoothly into the 5-class experiment
+            alias = {"phone": "cell phone", "smartphone": "cell phone", "iphone": "cell phone"}.get(lbl, lbl)
+            if alias in cls_map:
+                bx1, by1, bx2, by2 = d["box"]
+                proposals.append({
+                    "cls_id": cls_map[alias],
+                    "label": alias,
+                    "confidence": round(float(d.get("confidence", 0.5)), 2),
+                    "x1": int(max(0, min(w - 1, bx1))),
+                    "y1": int(max(0, min(h - 1, by1))),
+                    "x2": int(max(1, min(w, bx2))),
+                    "y2": int(max(1, min(h, by2))),
+                })
 
-        # 2. Depth foreground segmentation in central region (exclude person body edges if possible)
-        if depth_map is not None:
-            dh, dw = depth_map.shape[:2]
-            ry1, ry2 = int(dh * 0.15), int(dh * 0.90)
-            rx1, rx2 = int(dw * 0.20), int(dw * 0.80)
-            roi = depth_map[ry1:ry2, rx1:rx2]
-            if roi.size > 0:
-                thresh = float(np.percentile(roi, 76))
-                mask = (roi >= thresh).astype(np.uint8) * 255
-                kernel = np.ones((5, 5), np.uint8)
-                mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-                mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-                contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                if contours:
-                    largest = max(contours, key=cv2.contourArea)
-                    if cv2.contourArea(largest) > (roi.size * 0.03):
-                        bx, by, bw, bh = cv2.boundingRect(largest)
-                        x1 = int(((rx1 + bx) / dw) * w)
-                        y1 = int(((ry1 + by) / dh) * h)
-                        x2 = int(((rx1 + bx + bw) / dw) * w)
-                        y2 = int(((ry1 + by + bh) / dh) * h)
-                        if (x2 - x1) >= 40 and (y2 - y1) >= 40:
-                            return [
-                                max(0, x1 - 10),
-                                max(0, y1 - 10),
-                                min(w, x2 + 10),
-                                min(h, y2 + 10),
-                            ]
+        with self.lock:
+            self.staging_frames[frame_id] = {
+                "path": img_path,
+                "width": w,
+                "height": h,
+                "ts": time.time(),
+            }
+            # Keep staging dict bounded
+            if len(self.staging_frames) > 25:
+                oldest = sorted(self.staging_frames.items(), key=lambda kv: kv[1]["ts"])[:-25]
+                for k, v in oldest:
+                    self.staging_frames.pop(k, None)
+                    if os.path.exists(v["path"]):
+                        try:
+                            os.remove(v["path"])
+                        except OSError:
+                            pass
 
-        # 3. Clean central ROI fallback
-        return [int(w * 0.30), int(h * 0.22), int(w * 0.70), int(h * 0.78)]
+        return {
+            "ok": True,
+            "frame_id": frame_id,
+            "width": w,
+            "height": h,
+            "proposals": proposals,
+            "classes": list(self.classes),
+        }
+
+    def save_verified_correction(
+        self,
+        frame_id: str,
+        boxes: list[dict],
+        condition: str = "angle",
+        mistake: str = "missed_object",
+        correction: str = "Verified human labels",
+        split_mode: str = "auto",
+        session_key: str | None = None,
+    ) -> dict:
+        """
+        Save HUMAN-VERIFIED bounding boxes (or empty hard-negative label) into
+        datasets/everyday_objects/{images,labels}/{train,val,test}/ and log the correction.
+        """
+        with self.lock:
+            meta = self.staging_frames.pop(frame_id, None)
+
+        if not meta or not os.path.exists(meta["path"]):
+            return {"ok": False, "msg": "Staged frame expired or not found. Grab a new frame."}
+
+        w, h = meta["width"], meta["height"]
+        # 45-second default session buckets prevent leaking burst captures across train/val/test
+        skey = session_key or f"webcam_sess_{int(time.time() // 45)}"
+        split = self.choose_split_for_session(skey, split_mode)
+
+        img_name = f"{frame_id}.jpg"
+        lbl_name = f"{frame_id}.txt"
+        dst_img = os.path.join(self.dataset_dir, "images", split, img_name)
+        dst_lbl = os.path.join(self.dataset_dir, "labels", split, lbl_name)
+
+        os.replace(meta["path"], dst_img)
+
+        lines = []
+        used_labels = []
+        for b in boxes or []:
+            cid = int(b.get("cls_id", 0))
+            if not (0 <= cid < len(self.classes)):
+                continue
+            x1 = max(0.0, min(float(w - 1), float(b["x1"])))
+            y1 = max(0.0, min(float(h - 1), float(b["y1"])))
+            x2 = max(x1 + 4.0, min(float(w), float(b["x2"])))
+            y2 = max(y1 + 4.0, min(float(h), float(b["y2"])))
+            xc = ((x1 + x2) * 0.5) / float(w)
+            yc = ((y1 + y2) * 0.5) / float(h)
+            bw = (x2 - x1) / float(w)
+            bh = (y2 - y1) / float(h)
+            lines.append(f"{cid} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}")
+            used_labels.append(self.classes[cid])
+
+        with open(dst_lbl, "w") as f:
+            f.write("\n".join(lines) + ("\n" if lines else ""))
+
+        with self.lock:
+            entry = {
+                "id": f"{len(self.correction_logs) + 1:04d}",
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "image": img_name,
+                "split": split,
+                "condition": condition,
+                "mistake": mistake,
+                "correction": correction or ("Hard negative (0 objects)" if not lines else f"Saved {len(lines)} verified boxes"),
+                "num_boxes": len(lines),
+                "labels": sorted(set(used_labels)),
+            }
+            self.correction_logs.insert(0, entry)
+            self._persist_logs()
+
+        return {
+            "ok": True,
+            "entry": entry,
+            "msg": f"Verified -> {split}/ ({len(lines)} boxes, condition={condition})",
+        }
+
+    def get_dataset_summary(self) -> dict:
+        counts_by_split = {}
+        class_counts = {c: 0 for c in self.classes}
+        neg_count = 0
+
+        for sp in ("train", "val", "test"):
+            img_d = os.path.join(self.dataset_dir, "images", sp)
+            lbl_d = os.path.join(self.dataset_dir, "labels", sp)
+            imgs = [f for f in os.listdir(img_d) if f.lower().endswith((".jpg", ".jpeg", ".png"))] if os.path.exists(img_d) else []
+            counts_by_split[sp] = len(imgs)
+            for fn in imgs:
+                lp = os.path.join(lbl_d, os.path.splitext(fn)[0] + ".txt")
+                if not os.path.exists(lp):
+                    continue
+                with open(lp) as f:
+                    lines = [ln.strip() for ln in f if ln.strip()]
+                if not lines:
+                    neg_count += 1
+                else:
+                    for ln in lines:
+                        parts = ln.split()
+                        if len(parts) == 5:
+                            cid = int(parts[0])
+                            if 0 <= cid < len(self.classes):
+                                class_counts[self.classes[cid]] += 1
+
+        with self.lock:
+            logs = list(self.correction_logs[:25])
+
+        return {
+            "classes": list(self.classes),
+            "splits": counts_by_split,
+            "total_images": sum(counts_by_split.values()),
+            "class_box_counts": class_counts,
+            "negative_images": neg_count,
+            "correction_logs": logs,
+        }
 
     def capture_sample(
         self,
@@ -125,129 +297,89 @@ class CustomFineTuner:
         depth_map: np.ndarray | None = None,
         detections: list[dict] | None = None,
     ) -> dict:
-        """Save one labeled image + YOLO .txt bounding box for `label`."""
+        """Quick single-click wrapper that stages a frame and verifies one box if in EVERYDAY_CLASSES."""
+        staged = self.stage_frame_for_review(bgr_frame, detections or [])
         name = label.strip().lower()
-        if not name:
-            return {"ok": False, "msg": "Enter a class name first."}
+        if name not in self.classes:
+            return {"ok": True, "msg": f"Staged frame {staged['frame_id']} for review in Train & Correct tab."}
+        cid = self.classes.index(name)
+        matching = [p for p in staged["proposals"] if p["cls_id"] == cid]
+        if not matching:
+            h, w = bgr_frame.shape[:2]
+            matching = [{"cls_id": cid, "x1": int(w * 0.25), "y1": int(h * 0.2), "x2": int(w * 0.75), "y2": int(h * 0.8)}]
+        return self.save_verified_correction(
+            staged["frame_id"], matching, condition="quick_snap", mistake="quick_capture", correction=f"Added {name}"
+        )
 
-        h, w = bgr_frame.shape[:2]
-        box = self.auto_foreground_box(bgr_frame, depth_map, detections or [], name)
-        x1, y1, x2, y2 = box
-
-        with self.lock:
-            if name not in self.classes:
-                self.classes.append(name)
-            cls_id = self.classes.index(name)
-            count = self.sample_counts.get(name, 0) + 1
-            self.sample_counts[name] = count
-            self._save_meta()
-
-        stamp = f"{name.replace(' ', '_')}_{int(time.time() * 1000)}"
-        img_path = os.path.join(self.images_dir, f"{stamp}.jpg")
-        lbl_path = os.path.join(self.labels_dir, f"{stamp}.txt")
-
-        cv2.imwrite(img_path, bgr_frame)
-
-        xc = ((x1 + x2) * 0.5) / float(w)
-        yc = ((y1 + y2) * 0.5) / float(h)
-        bw = max(1, x2 - x1) / float(w)
-        bh = max(1, y2 - y1) / float(h)
-        with open(lbl_path, "w") as f:
-            f.write(f"{cls_id} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}\n")
-
-        return {
-            "ok": True,
-            "label": name,
-            "count": count,
-            "box": box,
-            "msg": f"Captured '{name}' (#{count} samples).",
-        }
-
-    def start_training(self, epochs: int = 25) -> dict:
-        """Launch non-blocking YOLO11 fine-tuning on captured samples."""
+    def start_training(self, epochs: int = 20, base_weights: str = "yolo11m.pt") -> dict:
+        summary = self.get_dataset_summary()
         with self.lock:
             if self.status["state"] == "training":
                 return {"ok": False, "msg": "Training is already running."}
-            total_samples = sum(self.sample_counts.values())
-            if total_samples < 5 or not self.classes:
+            if summary["splits"].get("train", 0) < 8 or summary["splits"].get("val", 0) < 2:
                 return {
                     "ok": False,
-                    "msg": f"Need at least 5 captured samples to fine-tune (currently {total_samples}).",
+                    "msg": f"Need >=8 train and >=2 val images (have train={summary['splits'].get('train', 0)}, val={summary['splits'].get('val', 0)}).",
                 }
-            classes_copy = list(self.classes)
             self.status.update({
                 "state": "training",
-                "message": f"Fine-tuning YOLO11 on {total_samples} samples ({len(classes_copy)} classes)…",
+                "message": f"Evaluating baseline + fine-tuning {base_weights} ({epochs} epochs)…",
                 "epoch": 0,
                 "total_epochs": epochs,
             })
 
-        # Write dataset YAML
-        names_yaml = "\n".join(f"  {i}: {c}" for i, c in enumerate(classes_copy))
-        yaml_content = (
-            f"path: {self.dataset_dir}\n"
-            f"train: images/train\n"
-            f"val: images/train\n"
-            f"names:\n{names_yaml}\n"
-        )
-        with open(self.yaml_path, "w") as f:
-            f.write(yaml_content)
+        threading.Thread(
+            target=self._train_worker, args=(epochs, base_weights), daemon=True
+        ).start()
+        return {"ok": True, "msg": f"Fine-tuning started ({epochs} epochs on MPS)!"}
 
-        threading.Thread(target=self._train_worker, args=(epochs,), daemon=True).start()
-        return {"ok": True, "msg": "Fine-tuning started in background!"}
-
-    def _train_worker(self, epochs: int) -> None:
+    def _train_worker(self, epochs: int, base_weights: str) -> None:
         try:
-            base_weights = os.path.join(self.base_dir, "yolo11n.pt")
-            if not os.path.exists(base_weights):
-                base_weights = "yolo11n.pt"
-
-            device = "mps" if torch.backends.mps.is_available() else "cpu"
-            model = YOLO(base_weights)
-
             def on_epoch_end(trainer):
                 with self.lock:
                     self.status["epoch"] = int(trainer.epoch + 1)
                     self.status["message"] = f"Fine-tuning epoch {trainer.epoch + 1}/{epochs}…"
 
-            model.add_callback("on_train_epoch_end", on_epoch_end)
-            model.train(
-                data=self.yaml_path,
+            rep = run_training_pipeline(
+                base_dir=self.base_dir,
+                dataset_dir=self.dataset_dir,
+                base_weights=base_weights,
                 epochs=epochs,
-                imgsz=480,
+                imgsz=384,
                 batch=8,
-                device=device,
-                project=os.path.join(self.dataset_dir, "runs"),
-                name="custom_tune",
-                exist_ok=True,
-                verbose=False,
-                plots=False,
+                eval_baseline=True,
+                epoch_callback=on_epoch_end,
             )
-
-            best_pt = os.path.join(self.dataset_dir, "runs", "custom_tune", "weights", "best.pt")
-            if os.path.exists(best_pt):
-                import shutil
-                shutil.copy2(best_pt, self.output_weights)
+            if rep.get("ok"):
+                ft_map = rep.get("finetuned_test_map", {})
                 with self.lock:
                     self.status.update({
                         "state": "ready",
-                        "message": "Custom YOLO model trained & active!",
+                        "message": (
+                            f"Fine-tuned & active! Unseen test mAP50={ft_map.get('map50', 0):.3f} "
+                            f"(F1={rep.get('finetuned_test_f1', {}).get('f1', 0):.3f})"
+                        ),
                         "has_custom_model": True,
+                        "benchmark": rep,
                     })
                 if self.on_model_ready:
-                    self.on_model_ready(self.output_weights)
+                    self.on_model_ready(rep["best_weights"])
             else:
                 with self.lock:
-                    self.status.update({"state": "error", "message": "Training finished without best.pt."})
+                    self.status.update({"state": "error", "message": rep.get("msg", "Training error")})
         except Exception as e:
             with self.lock:
                 self.status.update({"state": "error", "message": f"Training failed: {str(e)[:160]}"})
 
     def get_state(self) -> dict:
+        summary = self.get_dataset_summary()
         with self.lock:
             return {
                 **self.status,
-                "classes": list(self.classes),
-                "counts": dict(self.sample_counts),
-                "total_samples": sum(self.sample_counts.values()),
+                **summary,
+                "counts": summary["class_box_counts"],
+                "total_samples": summary["total_images"],
             }
+
+    def get_status(self) -> dict:
+        return self.get_state()

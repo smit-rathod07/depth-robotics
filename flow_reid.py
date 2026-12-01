@@ -163,11 +163,13 @@ class VisualReIDGallery:
 
     def __init__(self, max_entries: int = 48):
         self.max_entries = max_entries
-        # key: track_id -> {label, hs_hist, v_hist, aspect, last_seen, active}
+        # key: track_id -> {label, sig, last_seen, active}
         self.prototypes: dict[int, dict] = {}
+        self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(6, 6))
+        self._orb = cv2.ORB_create(nfeatures=48, scaleFactor=1.2, nlevels=4, fastThreshold=12)
+        self._matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
 
-    @staticmethod
-    def extract_signature(bgr_frame: np.ndarray, box: list[int]) -> dict | None:
+    def extract_signature(self, bgr_frame: np.ndarray, box: list[int]) -> dict | None:
         h, w = bgr_frame.shape[:2]
         x1, y1, x2, y2 = box
         bw, bh = x2 - x1, y2 - y1
@@ -191,19 +193,38 @@ class VisualReIDGallery:
         v_hist = cv2.calcHist([hsv], [2], None, [8], [0, 256])
         cv2.normalize(v_hist, v_hist, 0, 1, cv2.NORM_MINMAX)
 
+        # Structural ORB fingerprint (CLAHE normalized) — invariant to moderate color/exposure shift
+        orb_des = None
+        if crop.shape[0] >= 28 and crop.shape[1] >= 28:
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            norm_g = self._clahe.apply(gray)
+            _, orb_des = self._orb.detectAndCompute(norm_g, None)
+
         return {
             "hs_hist": hs_hist,
             "v_hist": v_hist,
+            "orb_des": orb_des,
             "aspect": bw / float(max(1, bh)),
         }
 
-    @staticmethod
-    def _similarity(sig_a: dict, sig_b: dict) -> float:
+    def _similarity(self, sig_a: dict, sig_b: dict) -> float:
         hs_corr = cv2.compareHist(sig_a["hs_hist"], sig_b["hs_hist"], cv2.HISTCMP_CORREL)
         v_corr = cv2.compareHist(sig_a["v_hist"], sig_b["v_hist"], cv2.HISTCMP_CORREL)
         hs_sim = max(0.0, float(hs_corr))
         v_sim = max(0.0, float(v_corr))
         aspect_ratio = min(sig_a["aspect"], sig_b["aspect"]) / max(sig_a["aspect"], sig_b["aspect"])
+
+        da, db = sig_a.get("orb_des"), sig_b.get("orb_des")
+        orb_sim = 0.0
+        if da is not None and db is not None and len(da) >= 6 and len(db) >= 6:
+            pairs = self._matcher.knnMatch(da, db, k=2)
+            good = 0
+            for pair in pairs:
+                if len(pair) == 2 and pair[0].distance < 0.74 * pair[1].distance:
+                    good += 1
+            orb_sim = min(1.0, good / float(max(6, min(len(da), len(db)) * 0.45)))
+            return 0.50 * hs_sim + 0.18 * v_sim + 0.12 * aspect_ratio + 0.20 * orb_sim
+
         return 0.62 * hs_sim + 0.23 * v_sim + 0.15 * aspect_ratio
 
     def register(self, track_id: int, label: str, bgr_frame: np.ndarray, box: list[int], conf: float) -> None:

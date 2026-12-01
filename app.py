@@ -279,6 +279,7 @@ HTML_TEMPLATE = r"""
             <h1>ROBOT VISION & AUTONOMOUS AGENT</h1>
             <div class="main-tabs">
                 <button class="mtab-btn active" id="tab-v" onclick="switchMainTab('vision')">👁️ Vision Pro</button>
+                <button class="mtab-btn" id="tab-t" onclick="switchMainTab('train')">🎓 Train & Correct</button>
                 <button class="mtab-btn" id="tab-m" onclick="switchMainTab('math')">🧮 CV Math</button>
                 <button class="mtab-btn" id="tab-s" onclick="switchMainTab('slam')">🗺️ 2D SLAM & Map</button>
                 <button class="mtab-btn" id="tab-r" onclick="switchMainTab('rl')">🧠 RL Learning</button>
@@ -293,6 +294,7 @@ HTML_TEMPLATE = r"""
             <button class="tab-btn" id="tab-skel" onclick="toggleOpt('skeleton')">🦴 Skeleton</button>
             <button class="tab-btn" id="tab-flow" onclick="toggleOpt('flow')">🌊 Flow</button>
             <button class="tab-btn active" id="tab-speed" onclick="toggleSpeedMode()" title="Switch between 30Hz Fluent (FP16 + staggered World/Depth) and Precision (full every tick)">⚡ Fluent 30Hz</button>
+            <button class="tab-btn active" id="tab-profile" onclick="cycleProfile()" title="Cycle Detector: Universal (4585+80+Custom) vs General Pretrained vs Fine-Tuned Everyday">🧠 Universal 4585</button>
         </div>
 
         <div class="stats">
@@ -403,6 +405,106 @@ HTML_TEMPLATE = r"""
                     </div>
                 </div>
             </div>
+
+            <!-- 6. Active Correction Loop & Training Workbench -->
+            <div id="train-container" style="display:none;width:100%;height:100%;gap:12px;padding:14px;overflow-y:auto;background:#0a0d18;">
+                <div style="flex:1.25;display:flex;flex-direction:column;gap:10px;min-width:0;">
+                    <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                        <div>
+                            <h3 style="font-size:13px;color:#38bdf8;">🎓 Human-in-the-Loop Correction Studio (Never Train on Raw Errors)</h3>
+                            <div style="font-size:10px;color:#94a3b8;">Grab live frame → Drag boxes manually or relabel mistakes → Verify & save to 70/20/10 split</div>
+                        </div>
+                        <button onclick="stageLiveFrame()">📸 Grab Live Frame</button>
+                    </div>
+
+                    <div style="background:#000;border:1px solid #283156;border-radius:10px;overflow:hidden;position:relative;display:flex;justify-content:center;align-items:center;">
+                        <canvas id="train-canvas" width="640" height="360" style="width:100%;max-height:340px;object-fit:contain;cursor:crosshair;"></canvas>
+                        <div id="train-canvas-hint" style="position:absolute;color:#64748b;font-size:12px;pointer-events:none;">Click "📸 Grab Live Frame" to inspect & correct YOLO detections</div>
+                    </div>
+
+                    <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                            <span style="font-size:11px;color:#94a3b8;">Draw Class:</span>
+                            <select id="tc-class" style="background:#0d101d;color:#e2e8f0;border:1px solid #2d3861;border-radius:6px;padding:4px 8px;font-size:11px;">
+                                <option value="0">0: keyboard</option>
+                                <option value="1">1: mouse</option>
+                                <option value="2">2: bottle</option>
+                                <option value="3">3: laptop</option>
+                                <option value="4">4: cell phone</option>
+                            </select>
+                            <span style="font-size:11px;color:#94a3b8;">Condition:</span>
+                            <select id="tc-cond" style="background:#0d101d;color:#e2e8f0;border:1px solid #2d3861;border-radius:6px;padding:4px 8px;font-size:11px;">
+                                <option value="angle">Different Angle</option>
+                                <option value="low_light">Low Light / Glare</option>
+                                <option value="occluded">Partial Occlusion</option>
+                                <option value="far_distance">Far / Close Distance</option>
+                                <option value="motion_blur">Motion Blur</option>
+                                <option value="cluttered">Cluttered Background</option>
+                                <option value="negative">No Target Object (Negative)</option>
+                            </select>
+                            <span style="font-size:11px;color:#94a3b8;">Split:</span>
+                            <select id="tc-split" style="background:#0d101d;color:#e2e8f0;border:1px solid #2d3861;border-radius:6px;padding:4px 8px;font-size:11px;">
+                                <option value="auto">Auto 70/20/10</option>
+                                <option value="train">train/</option>
+                                <option value="val">val/</option>
+                                <option value="test">test/</option>
+                            </select>
+                        </div>
+
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                            <select id="tc-mistake" style="background:#0d101d;color:#e2e8f0;border:1px solid #2d3861;border-radius:6px;padding:4px 8px;font-size:11px;">
+                                <option value="missed_object">Mistake: Missed Object</option>
+                                <option value="wrong_class">Mistake: Wrong Class</option>
+                                <option value="false_positive">Mistake: False Positive</option>
+                                <option value="partial_box">Mistake: Bad Box / Partial</option>
+                                <option value="hard_negative">Mistake: Hard Negative</option>
+                                <option value="verified_true">Verified Correct</option>
+                            </select>
+                            <input type="text" id="tc-note" placeholder="Correction note (e.g. Mouse confused as keyboard)" style="flex:1;min-width:140px;font-size:11px;">
+                            <button onclick="saveVerifiedSample(false)" style="background:#16a34a;">✅ Verify & Save</button>
+                            <button onclick="saveVerifiedSample(true)" class="sec" title="Save empty label to reduce false positives">🚫 Save Negative</button>
+                        </div>
+
+                        <div id="tc-boxes-list" style="display:flex;gap:6px;flex-wrap:wrap;font-size:10px;color:#94a3b8;">
+                            <span>Boxes on frame: none staged</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="flex:0.95;display:flex;flex-direction:column;gap:10px;min-width:260px;">
+                    <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                            <h4 style="font-size:12px;color:#cbd5e1;">📦 `everyday_objects/` Dataset & Splits</h4>
+                            <span class="badge b-blue" id="tc-total-badge">0 imgs</span>
+                        </div>
+                        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;font-size:11px;text-align:center;margin-bottom:8px;">
+                            <div style="background:#0d101d;padding:6px;border-radius:6px;"><div style="color:#64748b;font-size:9px;">TRAIN</div><b id="tc-n-train" style="color:#4ade80;">0</b></div>
+                            <div style="background:#0d101d;padding:6px;border-radius:6px;"><div style="color:#64748b;font-size:9px;">VAL</div><b id="tc-n-val" style="color:#38bdf8;">0</b></div>
+                            <div style="background:#0d101d;padding:6px;border-radius:6px;"><div style="color:#64748b;font-size:9px;">TEST</div><b id="tc-n-test" style="color:#c084fc;">0</b></div>
+                            <div style="background:#0d101d;padding:6px;border-radius:6px;"><div style="color:#64748b;font-size:9px;">NEGATIVES</div><b id="tc-n-neg" style="color:#fbbf24;">0</b></div>
+                        </div>
+                        <div id="tc-class-bars" style="font-size:10px;color:#94a3b8;display:flex;flex-direction:column;gap:3px;"></div>
+                    </div>
+
+                    <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                            <h4 style="font-size:12px;color:#cbd5e1;">🔥 Fine-Tune & Unseen Test Benchmark</h4>
+                            <button onclick="startFineTune()" id="tc-train-btn" style="background:#8b5cf6;">▶ Fine-Tune (25 ep)</button>
+                        </div>
+                        <div id="tc-train-status" style="font-size:11px;color:#94a3b8;margin-bottom:8px;">Ready.</div>
+                        <div id="tc-bench-box" style="background:#0d101d;border:1px solid #222b46;border-radius:6px;padding:8px;font-size:10px;color:#cbd5e1;">
+                            No unseen test benchmark recorded yet.
+                        </div>
+                    </div>
+
+                    <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;flex:1;min-height:120px;overflow-y:auto;">
+                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">📝 Correction Log (Image | Mistake | Correction)</h4>
+                        <div id="tc-log-list" style="display:flex;flex-direction:column;gap:4px;font-size:10px;">
+                            <div style="color:#64748b;">Waiting for corrections…</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- Sidebar Controls & Telemetry -->
@@ -492,17 +594,36 @@ HTML_TEMPLATE = r"""
 
         function switchMainTab(tab) {
             currentMainTab = tab;
-            ['v', 'm', 's', 'r', 'h'].forEach(k => {
+            ['v', 't', 'm', 's', 'r', 'h'].forEach(k => {
                 const b = document.getElementById('tab-' + k);
                 if (b) b.className = 'mtab-btn' + ((tab[0] === k) ? ' active' : '');
             });
 
             document.getElementById('vision-container').style.display = (tab === 'vision') ? 'flex' : 'none';
+            document.getElementById('train-container').style.display = (tab === 'train') ? 'flex' : 'none';
             document.getElementById('math-container').style.display = (tab === 'math') ? 'flex' : 'none';
             document.getElementById('slam-container').style.display = (tab === 'slam') ? 'flex' : 'none';
             document.getElementById('rl-container').style.display = (tab === 'rl') ? 'flex' : 'none';
             document.getElementById('hw-container').style.display = (tab === 'hardware') ? 'flex' : 'none';
             document.getElementById('view-mode-tabs').style.display = (tab === 'vision') ? 'flex' : 'none';
+            if (tab === 'train') refreshTrainTab();
+        }
+
+        async function cycleProfile() {
+            const r = await fetch('/api/profile/cycle', {method:'POST'});
+            const res = await r.json();
+            syncProfileBtn(res.detector_profile);
+        }
+
+        function syncProfileBtn(prof) {
+            const btn = document.getElementById('tab-profile');
+            if (!btn) return;
+            const labels = {
+                'universal': '🧠 Universal 4585',
+                'general_only': '📦 General COCO',
+                'custom_only': '🎯 Fine-Tuned Only',
+            };
+            btn.textContent = labels[prof] || '🧠 Universal 4585';
         }
 
         async function toggleSpeedMode() {
@@ -673,6 +794,7 @@ HTML_TEMPLATE = r"""
                     'YOLO ' + d.yolo_ms.toFixed(0) + 'ms | Flow ' + flowMs.toFixed(1) + 'ms | Depth ' + d.depth_ms.toFixed(0) + 'ms';
                 document.getElementById('obj-count').textContent = d.detections.length + ' live';
                 if (d.speed_mode) syncSpeedBtn(d.speed_mode);
+                if (d.detector_profile) syncProfileBtn(d.detector_profile);
 
                 // Safety Bar
                 const sb = document.getElementById('safety-bar');
@@ -776,6 +898,213 @@ HTML_TEMPLATE = r"""
                     ).join('');
                 }
 
+                if (currentMainTab === 'train') refreshTrainTab();
+
+            } catch (e) {}
+        }
+
+        // ── Active Correction Loop & Annotation Canvas Logic ─────────────────
+        const TC_CLASSES = ['keyboard', 'mouse', 'bottle', 'laptop', 'cell phone'];
+        const TC_COLORS = ['#38bdf8', '#f59e0b', '#4ade80', '#c084fc', '#f43f5e'];
+        let tcStagedId = null;
+        let tcImg = null;
+        let tcImgW = 1280, tcImgH = 720;
+        let tcBoxes = []; // [{cls_id, label, x1, y1, x2, y2, source}]
+        let tcDragging = null;
+
+        function renderTrainCanvas() {
+            const cvs = document.getElementById('train-canvas');
+            const ctx = cvs.getContext('2d');
+            ctx.clearRect(0, 0, cvs.width, cvs.height);
+            if (!tcImg) return;
+            ctx.drawImage(tcImg, 0, 0, cvs.width, cvs.height);
+            const sx = cvs.width / Math.max(1, tcImgW);
+            const sy = cvs.height / Math.max(1, tcImgH);
+
+            tcBoxes.forEach((b, idx) => {
+                const col = TC_COLORS[b.cls_id % TC_COLORS.length];
+                const rx = b.x1 * sx, ry = b.y1 * sy, rw = (b.x2 - b.x1) * sx, rh = (b.y2 - b.y1) * sy;
+                ctx.strokeStyle = col;
+                ctx.lineWidth = 2;
+                ctx.strokeRect(rx, ry, rw, rh);
+                ctx.fillStyle = col;
+                const tag = '#' + (idx + 1) + ' ' + TC_CLASSES[b.cls_id] + (b.source ? ' (' + b.source + ')' : '');
+                ctx.fillRect(rx, Math.max(0, ry - 16), Math.min(cvs.width - rx, tag.length * 6.5 + 8), 16);
+                ctx.fillStyle = '#090b12';
+                ctx.font = 'bold 10px sans-serif';
+                ctx.fillText(tag, rx + 4, Math.max(11, ry - 4));
+            });
+
+            if (tcDragging) {
+                const col = TC_COLORS[parseInt(document.getElementById('tc-class').value || '0') % TC_COLORS.length];
+                ctx.strokeStyle = col;
+                ctx.setLineDash([4, 3]);
+                ctx.strokeRect(tcDragging.x, tcDragging.y, tcDragging.w, tcDragging.h);
+                ctx.setLineDash([]);
+            }
+            renderBoxPills();
+        }
+
+        function renderBoxPills() {
+            const el = document.getElementById('tc-boxes-list');
+            if (!tcStagedId) {
+                el.innerHTML = '<span>Boxes on frame: click Grab Live Frame first</span>';
+                return;
+            }
+            if (!tcBoxes.length) {
+                el.innerHTML = '<span style="color:#fbbf24;">0 boxes (Hard Negative frame) — drag on image to draw a box</span>';
+                return;
+            }
+            el.innerHTML = tcBoxes.map((b, i) => {
+                const col = TC_COLORS[b.cls_id % TC_COLORS.length];
+                return '<span style="background:#0d101d;border:1px solid ' + col + ';padding:2px 7px;border-radius:6px;display:inline-flex;gap:5px;align-items:center;">' +
+                    '<a href="#" onclick="cycleBoxClass(' + i + ');return false;" style="color:' + col + ';text-decoration:none;font-weight:700;" title="Click to change class">#' + (i + 1) + ' ' + TC_CLASSES[b.cls_id] + '</a>' +
+                    '<a href="#" onclick="removeBox(' + i + ');return false;" style="color:#f87171;text-decoration:none;">×</a>' +
+                    '</span>';
+            }).join('');
+        }
+
+        function cycleBoxClass(idx) {
+            if (!tcBoxes[idx]) return;
+            tcBoxes[idx].cls_id = (tcBoxes[idx].cls_id + 1) % TC_CLASSES.length;
+            tcBoxes[idx].label = TC_CLASSES[tcBoxes[idx].cls_id];
+            tcBoxes[idx].source = 'human';
+            renderTrainCanvas();
+        }
+
+        function removeBox(idx) {
+            tcBoxes.splice(idx, 1);
+            renderTrainCanvas();
+        }
+
+        (function bindTrainCanvas() {
+            const cvs = document.getElementById('train-canvas');
+            if (!cvs) return;
+            let startX = 0, startY = 0, active = false;
+            cvs.addEventListener('mousedown', e => {
+                if (!tcStagedId) return;
+                const r = cvs.getBoundingClientRect();
+                startX = (e.clientX - r.left) * (cvs.width / r.width);
+                startY = (e.clientY - r.top) * (cvs.height / r.height);
+                active = true;
+                tcDragging = {x: startX, y: startY, w: 0, h: 0};
+            });
+            cvs.addEventListener('mousemove', e => {
+                if (!active) return;
+                const r = cvs.getBoundingClientRect();
+                const cx = (e.clientX - r.left) * (cvs.width / r.width);
+                const cy = (e.clientY - r.top) * (cvs.height / r.height);
+                tcDragging = {x: Math.min(startX, cx), y: Math.min(startY, cy), w: Math.abs(cx - startX), h: Math.abs(cy - startY)};
+                renderTrainCanvas();
+            });
+            window.addEventListener('mouseup', () => {
+                if (!active) return;
+                active = false;
+                if (tcDragging && tcDragging.w >= 10 && tcDragging.h >= 10) {
+                    const sx = tcImgW / cvs.width, sy = tcImgH / cvs.height;
+                    const cid = parseInt(document.getElementById('tc-class').value || '0');
+                    tcBoxes.push({
+                        cls_id: cid,
+                        label: TC_CLASSES[cid],
+                        x1: Math.round(tcDragging.x * sx),
+                        y1: Math.round(tcDragging.y * sy),
+                        x2: Math.round((tcDragging.x + tcDragging.w) * sx),
+                        y2: Math.round((tcDragging.y + tcDragging.h) * sy),
+                        source: 'human',
+                    });
+                }
+                tcDragging = null;
+                renderTrainCanvas();
+            });
+        })();
+
+        async function stageLiveFrame() {
+            const r = await fetch('/api/correct/stage', {method:'POST'});
+            const res = await r.json();
+            if (!res.ok) { alert(res.msg || 'No frame ready'); return; }
+            tcStagedId = res.frame_id;
+            tcImgW = res.width;
+            tcImgH = res.height;
+            tcBoxes = (res.proposals || []).map(p => ({...p, source: 'yolo_prop'}));
+            const hint = document.getElementById('train-canvas-hint');
+            if (hint) hint.style.display = 'none';
+            const img = new Image();
+            img.onload = () => { tcImg = img; renderTrainCanvas(); };
+            img.src = '/api/correct/staged_img/' + encodeURIComponent(tcStagedId) + '?t=' + Date.now();
+        }
+
+        async function saveVerifiedSample(isNegative) {
+            if (!tcStagedId) { alert('Grab a live frame first!'); return; }
+            const payload = {
+                frame_id: tcStagedId,
+                boxes: isNegative ? [] : tcBoxes,
+                condition: isNegative ? 'negative' : document.getElementById('tc-cond').value,
+                mistake: isNegative ? 'hard_negative' : document.getElementById('tc-mistake').value,
+                correction: document.getElementById('tc-note').value.trim(),
+                split: document.getElementById('tc-split').value,
+            };
+            const r = await fetch('/api/correct/save', {
+                method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
+            });
+            const res = await r.json();
+            if (res.ok) {
+                tcStagedId = null; tcBoxes = []; tcImg = null;
+                document.getElementById('tc-note').value = '';
+                const hint = document.getElementById('train-canvas-hint');
+                if (hint) { hint.style.display = 'block'; hint.textContent = res.msg; }
+                renderTrainCanvas();
+                refreshTrainTab();
+            } else {
+                alert(res.msg || 'Failed to save');
+            }
+        }
+
+        async function startFineTune() {
+            const r = await fetch('/api/train/start', {
+                method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({epochs: 25})
+            });
+            const res = await r.json();
+            document.getElementById('tc-train-status').textContent = res.msg || 'Started...';
+            refreshTrainTab();
+        }
+
+        async function refreshTrainTab() {
+            try {
+                const r = await fetch('/api/train/status', {cache:'no-store'});
+                const t = await r.json();
+                const sp = t.splits || {};
+                document.getElementById('tc-total-badge').textContent = (t.total_images || 0) + ' imgs';
+                document.getElementById('tc-n-train').textContent = sp.train || 0;
+                document.getElementById('tc-n-val').textContent = sp.val || 0;
+                document.getElementById('tc-n-test').textContent = sp.test || 0;
+                document.getElementById('tc-n-neg').textContent = t.negative_images || 0;
+                document.getElementById('tc-train-status').textContent = t.message || 'Ready.';
+
+                const cb = t.class_box_counts || {};
+                document.getElementById('tc-class-bars').innerHTML = Object.entries(cb).map(([k, v]) =>
+                    '<div style="display:flex;justify-content:space-between;"><span>' + k + '</span><b style="color:#e2e8f0;">' + v + ' boxes</b></div>'
+                ).join('');
+
+                const bm = t.benchmark;
+                const bb = document.getElementById('tc-bench-box');
+                if (bm && bm.ok) {
+                    const base = bm.baseline_coco_test || {};
+                    const ftm = bm.finetuned_test_map || {};
+                    const ftf = bm.finetuned_test_f1 || {};
+                    bb.innerHTML =
+                        '<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Untouched Pretrained (COCO ' + (base.model || 'yolo11m') + '):</span><b>F1=' + (base.f1 || 0) + ' (P=' + (base.precision || 0) + ', R=' + (base.recall || 0) + ')</b></div>' +
+                        '<div style="display:flex;justify-content:space-between;color:#4ade80;"><span>Fine-Tuned Everyday (test/' + (ftm.test_images || ftf.images || 0) + ' imgs):</span><b>mAP50=' + (ftm.map50 || 0) + ' | F1=' + (ftf.f1 || 0) + ' (P=' + (ftf.precision || 0) + ', R=' + (ftf.recall || 0) + ')</b></div>';
+                }
+
+                const logs = t.correction_logs || [];
+                const ll = document.getElementById('tc-log-list');
+                if (logs.length) {
+                    ll.innerHTML = logs.map(e =>
+                        '<div style="background:#0d101d;padding:4px 7px;border-radius:5px;border-left:2px solid #38bdf8;">' +
+                        '<b>' + e.image + '</b> [' + e.split + '/' + e.condition + '] · ' + e.mistake + ' → <span style="color:#4ade80;">' + e.correction + '</span>' +
+                        '</div>'
+                    ).join('');
+                }
             } catch (e) {}
         }
 
@@ -916,6 +1245,7 @@ def api_detections():
         "pose_ms": pose_ms_val,
         "flow_ms": flow_ms_val,
         "speed_mode": speed_mode,
+        "detector_profile": fusion_detector.detector_profile if fusion_detector is not None else "universal",
         "math_logs": math_logs,
         "threshold": conf_threshold,
         "view_mode": view_mode,
@@ -1052,6 +1382,70 @@ def api_train_status():
     if fine_tuner is not None:
         return jsonify(fine_tuner.get_status())
     return jsonify({"state": "idle", "total_samples": 0, "has_custom_model": False, "message": "Ready"})
+
+
+@app.route("/api/profile/<mode>", methods=["POST"])
+def api_detector_profile(mode: str):
+    if fusion_detector is None:
+        return jsonify({"detector_profile": "universal"})
+    cur = fusion_detector.detector_profile
+    order = ["universal", "general_only", "custom_only"]
+    if mode == "cycle":
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "universal"
+    else:
+        nxt = mode
+    return jsonify({"detector_profile": fusion_detector.set_detector_profile(nxt)})
+
+
+@app.route("/api/correct/stage", methods=["POST"])
+def api_correct_stage():
+    if fine_tuner is None:
+        return jsonify({"ok": False, "msg": "Trainer not initialized"})
+    with state_lock:
+        raw = latest_raw_frame.copy() if latest_raw_frame is not None else None
+        preds = list(latest_tracked)
+    if raw is None:
+        return jsonify({"ok": False, "msg": "No live camera frame captured yet"})
+    return jsonify(fine_tuner.stage_frame_for_review(raw, preds))
+
+
+@app.route("/api/correct/staged_img/<frame_id>")
+def api_correct_staged_img(frame_id: str):
+    safe_id = os.path.basename(frame_id)
+    p = os.path.join(BASE_DIR, "datasets", "everyday_objects", "images", "staging", f"{safe_id}.jpg")
+    if not os.path.exists(p):
+        return Response(status=404)
+    with open(p, "rb") as f:
+        data = f.read()
+    resp = Response(data, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/correct/save", methods=["POST"])
+def api_correct_save():
+    if fine_tuner is None:
+        return jsonify({"ok": False, "msg": "Trainer not initialized"})
+    data = flask_request.get_json(silent=True) or {}
+    res = fine_tuner.save_verified_correction(
+        frame_id=str(data.get("frame_id", "")),
+        boxes=list(data.get("boxes", [])),
+        condition=str(data.get("condition", "angle")),
+        mistake=str(data.get("mistake", "missed_object")),
+        correction=str(data.get("correction", "")),
+        split_mode=str(data.get("split", "auto")),
+    )
+    return jsonify(res)
+
+
+@app.route("/api/train/start", methods=["POST"])
+def api_train_start():
+    if fine_tuner is None:
+        return jsonify({"ok": False, "msg": "Trainer not initialized"})
+    data = flask_request.get_json(silent=True) or {}
+    epochs = max(5, min(100, int(data.get("epochs", 20))))
+    base_weights = str(data.get("base_weights", "yolo11m.pt"))
+    return jsonify(fine_tuner.start_training(epochs=epochs, base_weights=base_weights))
 
 
 # ─── Ultra-Smooth Asynchronous Vision & Robotics Architecture ────────────────
