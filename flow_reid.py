@@ -111,8 +111,8 @@ class OpticalFlowTracker:
             "cam_dy": round(self.cam_dy, 1),
         }
 
-    def predict_box_shift(self, box: list[int], frame_w: int, frame_h: int) -> list[int] | None:
-        """Estimate shifted bounding box using optical flow points inside it (for missed YOLO frames)."""
+    def predict_box_delta(self, box: list[int]) -> tuple[float, float] | None:
+        """Return median optical flow displacement (dx, dy) inside bounding box."""
         x1, y1, x2, y2 = box
         dxs = []
         dys = []
@@ -122,13 +122,18 @@ class OpticalFlowTracker:
                 dys.append(ny - oy)
 
         if len(dxs) >= 3:
-            dx = float(np.median(dxs))
-            dy = float(np.median(dys))
-        elif self.camera_moving:
-            dx, dy = self.cam_dx, self.cam_dy
-        else:
-            return None
+            return float(np.median(dxs)), float(np.median(dys))
+        if self.camera_moving:
+            return self.cam_dx, self.cam_dy
+        return None
 
+    def predict_box_shift(self, box: list[int], frame_w: int, frame_h: int) -> list[int] | None:
+        """Estimate shifted bounding box using optical flow points inside it (for missed YOLO frames)."""
+        delta = self.predict_box_delta(box)
+        if delta is None:
+            return None
+        dx, dy = delta
+        x1, y1, x2, y2 = box
         nx1 = int(np.clip(x1 + dx, 0, frame_w - 2))
         ny1 = int(np.clip(y1 + dy, 0, frame_h - 2))
         nx2 = int(np.clip(x2 + dx, nx1 + 2, frame_w))

@@ -1,12 +1,15 @@
 """
-Triple-Detector Fusion Engine (YOLO11m + YOLO-World Large + Custom Fine-Tuned YOLO)
-====================================================================================
-Combines:
-  1. YOLO11m (MPS, ~25ms @ 512px)        — High-precision 80 COCO classes
-  2. YOLOv8l-Worldv2 (MPS, ~38ms @ 512px) — Large open-vocab model for non-COCO items
-                                            (spectacles, cap, watch, pen, earphones, etc.)
-  3. Custom Fine-Tuned YOLO11 (optional)  — Hot-loaded after user captures & fine-tunes
-                                            samples via custom_trainer.py
+High-Speed Fused Detector (YOLO11m FP16 + YOLOv8s-Worldv2 + Custom YOLO)
+=========================================================================
+Supports two live runtime profiles:
+  - "fluent" (default):
+      * Primary COCO: yolo11m.pt @ 384px FP16 (~33ms on Apple MPS)
+      * Open-Vocab:   yolov8s-worldv2.pt @ 384px staggered every 3rd AI tick (~35ms)
+      -> Delivers ~20-28 Hz primary detections with minimal MPS contention!
+  - "precision":
+      * Primary COCO: yolo11m.pt @ 512px FP16 (~43ms)
+      * Open-Vocab:   yolov8l-worldv2.pt @ 448px staggered every 2nd AI tick
+      -> Maximum small-object sensitivity when accuracy outweighs frame rate.
 """
 
 import os
@@ -22,7 +25,7 @@ SYNONYM_GROUPS = [
     {"cup", "mug"},
     {"earphones", "earbuds", "headphones"},
     {"book", "notebook"},
-    {"laptop", "trackpad"},  # keep separate unless >0.75 overlap; handled cleanly
+    {"laptop", "trackpad"},  # keep separate unless >0.75 overlap
 ]
 
 
@@ -43,19 +46,28 @@ def _same_semantic_group(la: str, lb: str) -> bool:
     a, b = la.lower(), lb.lower()
     if a == b:
         return True
-    for grp in SYNONYM_GROUPS[:-1]:  # exclude laptop/trackpad from merging
+    for grp in SYNONYM_GROUPS[:-1]:
         if a in grp and b in grp:
             return True
     return False
 
 
 class FusionDetector:
-    """Runs fused COCO + Open-Vocabulary + Custom Fine-Tuned YOLO on MPS."""
+    """Fused COCO + Open-Vocabulary + Custom Fine-Tuned YOLO with fast MPS profile."""
 
-    def __init__(self, base_dir: str, initial_custom_classes: list[str], imgsz: int = 512, device: str = "mps"):
+    def __init__(
+        self,
+        base_dir: str,
+        initial_custom_classes: list[str],
+        imgsz: int = 384,
+        device: str = "mps",
+        speed_mode: str = "fluent",
+    ):
         self.base_dir = base_dir
         self.imgsz = imgsz
         self.device = device if (device == "mps" and torch.backends.mps.is_available()) else "cpu"
+        self.use_half = (self.device == "mps")
+        self.speed_mode = speed_mode if speed_mode in ("fluent", "precision") else "fluent"
         self.lock = threading.Lock()
         self._pending_classes: list[str] | None = None
         self._frame_idx = 0
@@ -64,11 +76,15 @@ class FusionDetector:
         coco_path = os.path.join(base_dir, "yolo11m.pt")
         if not os.path.exists(coco_path):
             coco_path = "yolo11m.pt"
-        world_path = os.path.join(base_dir, "yolov8l-worldv2.pt")
-        if not os.path.exists(world_path):
-            world_path = "yolov8l-worldv2.pt"
 
-        print(f"[Fusion] Loading {os.path.basename(coco_path)} + {os.path.basename(world_path)} on {self.device}...")
+        # Use fast yolov8s-worldv2 by default for fluent tracking; fall back cleanly if missing
+        small_world = os.path.join(base_dir, "yolov8s-worldv2.pt")
+        large_world = os.path.join(base_dir, "yolov8l-worldv2.pt")
+        self.small_world_path = small_world if os.path.exists(small_world) else large_world
+        self.large_world_path = large_world if os.path.exists(large_world) else small_world
+
+        world_path = self.small_world_path if self.speed_mode == "fluent" else self.large_world_path
+        print(f"[Fusion] Loading {os.path.basename(coco_path)} + {os.path.basename(world_path)} ({self.speed_mode} mode on {self.device})...")
         self.coco_model = YOLO(coco_path)
         self.world_model = YOLOWorld(world_path)
         self.coco_names_set = {str(v).lower() for v in self.coco_model.names.values()}
@@ -76,9 +92,9 @@ class FusionDetector:
         self.active_world_classes = self._filter_world_classes(initial_custom_classes)
         self.world_model.set_classes(self.active_world_classes)
 
-        dummy = np.zeros((imgsz, imgsz, 3), dtype=np.uint8)
-        self.coco_model.predict(dummy, device=self.device, imgsz=imgsz, verbose=False)
-        self.world_model.predict(dummy, device=self.device, imgsz=imgsz, verbose=False)
+        dummy = np.zeros((384, 384, 3), dtype=np.uint8)
+        self.coco_model.predict(dummy, device=self.device, imgsz=384, half=self.use_half, verbose=False)
+        self.world_model.predict(dummy, device=self.device, imgsz=384, verbose=False)
 
         self.custom_model: YOLO | None = None
         custom_path = os.path.join(base_dir, "custom_yolo.pt")
@@ -86,19 +102,32 @@ class FusionDetector:
             self.load_custom_model(custom_path)
 
         print(
-            f"[Fusion] Ready! COCO=80 classes, World-Large={len(self.active_world_classes)} classes"
+            f"[Fusion] Ready! Mode={self.speed_mode}, COCO=80 classes, World={len(self.active_world_classes)} classes"
             + (", Custom=ACTIVE" if self.custom_model else "")
         )
 
+    def set_speed_mode(self, mode: str) -> str:
+        mode = "precision" if mode == "precision" else "fluent"
+        if mode == self.speed_mode:
+            return self.speed_mode
+        with self.lock:
+            self.speed_mode = mode
+            self._cached_world_res = None
+            target_world = self.small_world_path if mode == "fluent" else self.large_world_path
+            self.world_model = YOLOWorld(target_world)
+            self.world_model.set_classes(self.active_world_classes)
+            dummy = np.zeros((384, 384, 3), dtype=np.uint8)
+            self.world_model.predict(dummy, device=self.device, imgsz=384, verbose=False)
+        print(f"[Fusion] Switched to {mode} mode ({os.path.basename(target_world)})")
+        return self.speed_mode
+
     def _filter_world_classes(self, classes: list[str]) -> list[str]:
-        """Keep YOLO-World focused on non-COCO items so embeddings stay sharp."""
         filtered = []
         seen = set()
         for c in classes:
             cl = str(c).strip().lower()
             if not cl or cl in seen:
                 continue
-            # Skip COCO classes that yolo11m already handles cleanly
             if cl in self.coco_names_set:
                 continue
             seen.add(cl)
@@ -113,8 +142,8 @@ class FusionDetector:
     def load_custom_model(self, weights_path: str) -> None:
         try:
             m = YOLO(weights_path)
-            dummy = np.zeros((480, 480, 3), dtype=np.uint8)
-            m.predict(dummy, device=self.device, imgsz=480, verbose=False)
+            dummy = np.zeros((416, 416, 3), dtype=np.uint8)
+            m.predict(dummy, device=self.device, imgsz=416, half=self.use_half, verbose=False)
             with self.lock:
                 self.custom_model = m
             print(f"[Fusion] Hot-loaded fine-tuned custom model: {weights_path}")
@@ -127,12 +156,10 @@ class FusionDetector:
         conf_threshold: float,
         memory,
         reid_gallery=None,
+        run_world: bool | None = None,
     ) -> list[dict]:
-        """
-        Run fused inference across COCO YOLO11m + YOLOv8l-Worldv2 + Custom YOLO,
-        apply Re-ID recovery for borderline boxes, and fuse overlapping detections.
-        """
-        floor_conf = min(conf_threshold, 0.16)
+        """Run fast fused detection across COCO + staggered Open-Vocab + Custom YOLO."""
+        floor_conf = min(conf_threshold, 0.18)
         candidates: list[dict] = []
 
         with self.lock:
@@ -143,20 +170,45 @@ class FusionDetector:
                 self._pending_classes = None
                 self._cached_world_res = None
 
+            coco_sz = 384 if self.speed_mode == "fluent" else 512
+            world_sz = 384 if self.speed_mode == "fluent" else 448
+            world_stride = 3 if self.speed_mode == "fluent" else 2
+
             coco_res = self.coco_model.predict(
-                bgr_frame, device=self.device, conf=floor_conf, iou=0.45, imgsz=self.imgsz, verbose=False
+                bgr_frame,
+                device=self.device,
+                conf=floor_conf,
+                iou=0.45,
+                imgsz=coco_sz,
+                half=self.use_half,
+                verbose=False,
             )[0]
 
-            # Run heavy YOLOv8l-Worldv2 every 2nd frame (~40% faster FPS, zero drop via 1-frame cache)
-            if self._cached_world_res is None or (self._frame_idx % 2 == 0):
+            should_run_world = (
+                run_world
+                if run_world is not None
+                else (self._cached_world_res is None or (self._frame_idx % world_stride == 0))
+            )
+            if should_run_world:
                 self._cached_world_res = self.world_model.predict(
-                    bgr_frame, device=self.device, conf=floor_conf, iou=0.45, imgsz=448, verbose=False
+                    bgr_frame,
+                    device=self.device,
+                    conf=floor_conf,
+                    iou=0.45,
+                    imgsz=world_sz,
+                    verbose=False,
                 )[0]
             world_res = self._cached_world_res
 
             custom_res = (
                 self.custom_model.predict(
-                    bgr_frame, device=self.device, conf=max(0.28, conf_threshold), iou=0.45, imgsz=480, verbose=False
+                    bgr_frame,
+                    device=self.device,
+                    conf=max(0.28, conf_threshold),
+                    iou=0.45,
+                    imgsz=416,
+                    half=self.use_half,
+                    verbose=False,
                 )[0]
                 if self.custom_model is not None
                 else None
@@ -194,12 +246,10 @@ class FusionDetector:
                     "box": [x1, y1, x2, y2],
                 })
 
-        # Custom fine-tuned detections get priority bonus; COCO gets slight priority over zero-shot
         collect(custom_res, self.custom_model.names if self.custom_model else {}, "custom", bonus=0.20)
         collect(coco_res, self.coco_model.names, "coco-11m", bonus=0.05)
-        collect(world_res, self.world_model.names, "world-l", bonus=0.0)
+        collect(world_res, self.world_model.names, "world-s" if self.speed_mode == "fluent" else "world-l", bonus=0.0)
 
-        # Cross-model NMS across synonym groups
         candidates.sort(key=lambda d: d["rank_score"], reverse=True)
         fused: list[dict] = []
         for cand in candidates:

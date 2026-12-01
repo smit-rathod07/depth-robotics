@@ -1,20 +1,21 @@
 """
 3D Liveness & Anti-False-Positive Engine for Robot Vision
 ===========================================================
-Eliminates classic 2D computer vision mistakes in real-world robotics:
+Mathematically separates true 3D living humans from common 2D CV spoofs:
   1. Hung T-shirts / Jackets / Apparel on chairs or hangers:
-     Detected as "person" by standard 2D YOLO because of torso/shoulder silhouettes.
-     Verified via keypoint completeness: lack of head, neck, eyes, nose, and legs
-     automatically reclassifies the object to "clothing/shirt" or drops false person.
-  2. Printed Photos, Phone/Tablet Screens & Posters:
-     Real 3D humans have continuous 3D spatial relief and distinct depth separation
-     from the wall. Flat photos/screens exhibit near-perfect planar depth with zero 3D relief.
+     Validated via anatomical keypoint graph + head/face presence; lacks head
+     keypoints (0..4) and facial landmarks -> reclassified to "clothing".
+  2. Printed Photos, Posters & Phone/Tablet Screens (even when tilted):
+     Fits a least-squares 3D depth plane Z = a*x + b*y + c across the inner ROI:
+       - Computes RMSE residual, R^2 planarity, and Foreground-Background
+         depth jump (dZ = median(inner) - median(outer_border)).
+     A tilted phone/photo has high depth slope (std_Z) yet tiny plane residual
+     RMSE < 0.030 and R^2 > 0.88 -> detected as planar 2D surface ("photo_or_screen").
   3. Mirror Reflections & Specular Glare:
-     Reflections in mirrors and glass panes exhibit planar depth matching the wall surface
-     and high specular luminance with near-zero chromatic saturation.
-  4. Sitting & Non-Standard Posture Recognition:
-     Accurately identifies seated individuals (even behind desks with lower body occluded)
-     using upper-body torso angles, head-shoulder geometry, and 3D depth prominence.
+     Detects specular glare ratio (V > 240, S < 25) + planar wall continuity.
+  4. Sitting & Occluded Posture Analysis:
+     Recognizes seated users (including desk-occluded upper bodies) using shoulder
+     to hip ratios, aspect ratio, and corroborated face/depth cues.
 """
 
 from dataclasses import dataclass
@@ -25,26 +26,20 @@ import numpy as np
 @dataclass
 class LivenessResult:
     is_live_human: bool
-    liveness_score: float       # 0.0 to 1.0 confidence that this is a real living human
-    category: str               # "LIVE_PERSON", "FLAT_PHOTO", "HUNG_CLOTHING", "REFLECTION", "INANIMATE"
-    reclassified_label: str     # "person", "clothing", "photo_or_screen", "reflection", etc.
-    action_pose: str            # "STANDING", "SITTING", "SEATED_DESK", "HAND_RAISED", etc.
-    depth_relief: float         # 3D relief score (>0.12 indicates real 3D volume)
-    planarity: float            # 0.0 to 1.0 (1.0 = completely flat 2D plane)
-    anatomy_score: float        # Completeness of human anatomical structure
+    liveness_score: float       # 0.0 to 1.0 calibrated liveness probability
+    category: str               # "LIVE_PERSON" | "FLAT_PHOTO" | "HUNG_CLOTHING" | "REFLECTION" | "INANIMATE"
+    reclassified_label: str     # "person" | "clothing" | "photo_or_screen" | "reflection"
+    action_pose: str            # "STANDING" | "SITTING" | "SITTING (Desk)" | "HAND RAISED" | ...
+    depth_relief: float         # Non-planar 3D surface variation
+    planarity: float            # 0.0 to 1.0 (1.0 = flat 2D plane)
+    fg_bg_jump: float           # Depth step from surrounding background into foreground object
+    anatomy_score: float        # Keypoint graph completeness (0.0 to 1.0)
     face_confirmed: bool
     reason: str
 
 
 class LivenessVerifier:
-    """Multi-modal verification engine combining depth, pose, and color distribution."""
-
-    def __init__(self):
-        # COCO 17 Keypoint Indices
-        # 0: nose, 1: l_eye, 2: r_eye, 3: l_ear, 4: r_ear
-        # 5: l_sh, 6: r_sh, 7: l_elb, 8: r_elb, 9: l_wri, 10: r_wri
-        # 11: l_hip, 12: r_hip, 13: l_knee, 14: r_knee, 15: l_ank, 16: r_ank
-        pass
+    """Multi-modal verification engine combining 3D depth geometry, pose, and HSV glare."""
 
     def verify_person(
         self,
@@ -52,12 +47,8 @@ class LivenessVerifier:
         depth_map: np.ndarray | None,
         bgr_frame: np.ndarray,
         pose_data: dict,
-        prev_flow_pts: np.ndarray | None = None,
+        flow_mag: float | None = None,
     ) -> LivenessResult:
-        """
-        Verify whether a bounding box detected as "person" is a real living 3D human
-        or a false positive (hung clothes, photo/screen, or mirror reflection).
-        """
         h, w = bgr_frame.shape[:2]
         x1, y1, x2, y2 = [int(v) for v in box]
         x1 = max(0, min(w - 2, x1))
@@ -67,28 +58,24 @@ class LivenessVerifier:
         bw = x2 - x1
         bh = y2 - y1
 
-        # ── 1. Facial Landmark Presence ─────────────────────────────────────
+        # ── 1. Facial Landmark Presence (MediaPipe 468-mesh) ────────────────
         faces = pose_data.get("faces", [])
         face_confirmed = False
-        matching_face = None
         for f in faces:
             fcx, fcy = f.get("center", (-1, -1))
             if x1 <= fcx <= x2 and y1 <= fcy <= y2:
                 face_confirmed = True
-                matching_face = f
                 break
 
-        # ── 2. Pose Anatomical Structure Check ──────────────────────────────
+        # ── 2. Anatomical Pose Skeleton Check (COCO 17 keypoints) ───────────
         poses = pose_data.get("poses", [])
         best_pose = None
         best_overlap = 0.0
         for p in poses:
             pb = p["box"]
-            inter_x1 = max(x1, pb[0])
-            inter_y1 = max(y1, pb[1])
-            inter_x2 = min(x2, pb[2])
-            inter_y2 = min(y2, pb[3])
-            inter = max(0, inter_x2 - inter_x1) * max(0, inter_y2 - inter_y1)
+            ix1, iy1 = max(x1, pb[0]), max(y1, pb[1])
+            ix2, iy2 = min(x2, pb[2]), min(y2, pb[3])
+            inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
             area_b = max(1, bw * bh)
             area_p = max(1, (pb[2] - pb[0]) * (pb[3] - pb[1]))
             overlap = inter / float(area_b + area_p - inter)
@@ -97,14 +84,11 @@ class LivenessVerifier:
                 best_pose = p
 
         has_head_kpts = False
-        has_shoulder_kpts = False
-        has_torso_kpts = False
-        has_leg_kpts = False
         action_pose = "ACTIVE"
         anatomy_score = 0.0
 
         if best_pose is not None and best_overlap >= 0.20:
-            kpts = best_pose["keypoints"]  # (17, 3) [x, y, conf]
+            kpts = best_pose["keypoints"]
             def kpt_vis(i: int) -> bool:
                 return bool(kpts[i, 2] >= 0.30 and x1 <= kpts[i, 0] <= x2 and y1 <= kpts[i, 1] <= y2)
 
@@ -115,24 +99,18 @@ class LivenessVerifier:
             leg_count = sum(1 for i in (13, 14, 15, 16) if kpt_vis(i))
 
             has_head_kpts = (head_count >= 1) or face_confirmed
-            has_shoulder_kpts = (sh_count >= 1)
-            has_torso_kpts = (hip_count >= 1) or (sh_count == 2)
-            has_leg_kpts = (leg_count >= 1)
-
             total_vis = head_count + sh_count + arm_count + hip_count + leg_count
             anatomy_score = min(1.0, total_vis / 9.0)
-
-            # Classify Sitting vs Standing with desk occlusion awareness
             action_pose = self._analyze_posture(kpts, kpt_vis, face_confirmed, bh, bw)
         elif face_confirmed:
-            # Face detected even without full body skeleton (e.g. close-up person sitting at desk)
             has_head_kpts = True
             anatomy_score = 0.55
-            action_pose = "SEATED_DESK"
+            action_pose = "SITTING (Desk)"
 
-        # ── 3. 3D Depth Relief & Planarity Analysis ─────────────────────────
-        depth_relief = 0.20
+        # ── 3. 3D Depth Plane Residual + FG-BG Discontinuity ────────────────
+        depth_relief = 0.22
         planarity = 0.0
+        fg_bg_jump = 0.30
         is_flat_surface = False
 
         if depth_map is not None and depth_map.size > 0:
@@ -144,121 +122,130 @@ class LivenessVerifier:
 
             patch = depth_map[dy1:dy2, dx1:dx2]
             if patch.size >= 16:
-                # Analyze inner 60% core to measure 3D non-planarity vs flat sheet
                 py, px = patch.shape
-                iy1 = int(py * 0.2)
-                iy2 = max(iy1 + 2, int(py * 0.8))
-                ix1 = int(px * 0.2)
-                ix2 = max(ix1 + 2, int(px * 0.8))
+                iy1, iy2 = int(py * 0.2), max(int(py * 0.2) + 2, int(py * 0.8))
+                ix1, ix2 = int(px * 0.2), max(int(px * 0.2) + 2, int(px * 0.8))
                 core = patch[iy1:iy2, ix1:ix2]
 
-                # Fit 2D plane Z = ax + by + c to measure planarity residual
+                # Outer halo ring around box for Foreground-Background contrast check
+                pad_x = max(2, int((dx2 - dx1) * 0.15))
+                pad_y = max(2, int((dy2 - dy1) * 0.15))
+                bg_samples = []
+                if dx1 - pad_x >= 0:
+                    bg_samples.append(depth_map[dy1:dy2, max(0, dx1 - pad_x):dx1].ravel())
+                if dx2 + pad_x <= dw:
+                    bg_samples.append(depth_map[dy1:dy2, dx2:min(dw, dx2 + pad_x)].ravel())
+                if dy1 - pad_y >= 0:
+                    bg_samples.append(depth_map[max(0, dy1 - pad_y):dy1, dx1:dx2].ravel())
+
+                if bg_samples:
+                    bg_flat = np.concatenate(bg_samples)
+                    if bg_flat.size > 0:
+                        fg_bg_jump = float(np.median(core) - np.percentile(bg_flat, 35))
+
+                # Least-squares plane fit Z = a*x + b*y + c (invariant to plane tilt!)
                 yy, xx = np.mgrid[0:core.shape[0], 0:core.shape[1]]
-                xx_flat = xx.flatten()
-                yy_flat = yy.flatten()
-                zz_flat = core.flatten()
-
-                A = np.column_stack([xx_flat, yy_flat, np.ones_like(xx_flat)])
+                A = np.column_stack([xx.ravel(), yy.ravel(), np.ones(core.size)])
+                zz = core.ravel()
                 try:
-                    plane_params, residuals, _, _ = np.linalg.lstsq(A, zz_flat, rcond=None)
+                    plane_params, _, _, _ = np.linalg.lstsq(A, zz, rcond=None)
                     fitted_z = A @ plane_params
-                    rmse = float(np.sqrt(np.mean((zz_flat - fitted_z) ** 2)))
-                    std_depth = float(np.std(core))
-                    
-                    # Normalized depth variation: flat photos have very low residual error
-                    depth_relief = float(np.clip(rmse * 3.5 + std_depth * 1.5, 0.0, 1.0))
-                    # Planarity: 1.0 means perfectly flat (e.g. printed paper or wall picture)
-                    planarity = float(np.clip(1.0 - (rmse / max(0.01, std_depth + 0.05)), 0.0, 1.0))
+                    rmse = float(np.sqrt(np.mean((zz - fitted_z) ** 2)))
+                    std_depth = float(np.std(zz))
+                    r2 = 1.0 - (float(np.sum((zz - fitted_z) ** 2)) / max(1e-6, float(np.sum((zz - np.mean(zz)) ** 2))))
+                    r2 = float(np.clip(r2, 0.0, 1.0))
 
-                    # If std_depth is tiny (<0.06) and rmse < 0.02, it is a flat 2D plane
-                    if std_depth < 0.06 and rmse < 0.025:
+                    # Curvature relief depends on non-planar residual RMSE, NOT tilted std_depth!
+                    depth_relief = float(np.clip(rmse * 4.5, 0.0, 1.0))
+                    if std_depth < 0.025:
+                        # Uniform constant depth across entire core -> completely flat
+                        planarity = 1.0
+                    else:
+                        planarity = float(np.clip(r2, 0.0, 1.0))
+
+                    # Flat if plane RMSE is tiny (<0.028) AND (uniform depth OR high tilted R^2 >= 0.90)
+                    if rmse < 0.028 and (std_depth < 0.055 or r2 >= 0.90):
                         is_flat_surface = True
                 except Exception:
                     depth_relief = 0.25
                     planarity = 0.0
 
-        # ── 4. Glare and Reflection Analysis ────────────────────────────────
+        # ── 4. Specular Glare / Reflection Analysis ─────────────────────────
         is_reflection = False
         crop_bgr = bgr_frame[y1:y2, x1:x2]
         if crop_bgr.size > 0:
             hsv = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2HSV)
-            sat = hsv[:, :, 1]
-            val = hsv[:, :, 2]
-            # Specular glare: high brightness with near zero saturation
-            glare_pixels = np.sum((val > 240) & (sat < 25))
+            glare_pixels = np.sum((hsv[:, :, 2] > 240) & (hsv[:, :, 1] < 25))
             glare_ratio = float(glare_pixels) / float(crop_bgr.shape[0] * crop_bgr.shape[1])
             if glare_ratio > 0.18 and not has_head_kpts and not face_confirmed:
                 is_reflection = True
 
-        # ── 5. Decision Rules ───────────────────────────────────────────────
-        # RULE A: Hung T-shirt / Jacket / Clothes Check
-        # A hung shirt has shoulder/torso silhouette but NO HEAD, NO FACE, NO EYES/EARS/NOSE.
-        if not has_head_kpts and not face_confirmed:
-            if anatomy_score < 0.28:
-                # Almost no keypoints except maybe a shoulder
-                return LivenessResult(
-                    is_live_human=False,
-                    liveness_score=0.08,
-                    category="HUNG_CLOTHING",
-                    reclassified_label="clothing",
-                    action_pose="STATIC_APPAREL",
-                    depth_relief=depth_relief,
-                    planarity=planarity,
-                    anatomy_score=anatomy_score,
-                    face_confirmed=False,
-                    reason="No head, face, or facial landmarks detected; matches hung apparel/clothing silhouette",
-                )
-
-        # RULE B: Flat Printed Photo / Tablet / Screen Check
-        # Has face or head, but depth relief is flat (matches paper/screen plane)
-        if is_flat_surface and planarity > 0.88 and depth_relief < 0.08:
+        # ── 5. Multi-Modal Decision Rules ───────────────────────────────────
+        # RULE A: Hung T-shirt / Jacket / Apparel
+        if not has_head_kpts and not face_confirmed and anatomy_score < 0.28:
             return LivenessResult(
                 is_live_human=False,
-                liveness_score=0.22,
+                liveness_score=0.08,
+                category="HUNG_CLOTHING",
+                reclassified_label="clothing",
+                action_pose="STATIC_APPAREL",
+                depth_relief=round(depth_relief, 3),
+                planarity=round(planarity, 3),
+                fg_bg_jump=round(fg_bg_jump, 3),
+                anatomy_score=round(anatomy_score, 3),
+                face_confirmed=False,
+                reason=f"No head/face landmarks (anatomy={anatomy_score:.2f}); reclassified as clothing",
+            )
+
+        # RULE B: Flat Printed Photo / Poster / Phone Screen
+        if is_flat_surface and planarity >= 0.88 and depth_relief < 0.13:
+            return LivenessResult(
+                is_live_human=False,
+                liveness_score=0.20,
                 category="FLAT_PHOTO",
                 reclassified_label="photo_or_screen",
                 action_pose="FLAT_IMAGE",
-                depth_relief=depth_relief,
-                planarity=planarity,
-                anatomy_score=anatomy_score,
+                depth_relief=round(depth_relief, 3),
+                planarity=round(planarity, 3),
+                fg_bg_jump=round(fg_bg_jump, 3),
+                anatomy_score=round(anatomy_score, 3),
                 face_confirmed=face_confirmed,
-                reason="Planar 2D depth profile with near-zero 3D relief; identified as 2D photo/poster/screen",
+                reason=f"Planar 2D depth surface (relief={depth_relief:.3f}, R²={planarity:.2f}); spoof rejected",
             )
 
-        # RULE C: Specular Reflection Check
-        if is_reflection:
+        # RULE C: Wall Mirror / Glass Reflection
+        if is_reflection or (fg_bg_jump < 0.06 and planarity > 0.82 and not face_confirmed):
             return LivenessResult(
                 is_live_human=False,
                 liveness_score=0.15,
                 category="REFLECTION",
                 reclassified_label="reflection",
                 action_pose="SPECULAR_GLARE",
-                depth_relief=depth_relief,
-                planarity=planarity,
-                anatomy_score=anatomy_score,
+                depth_relief=round(depth_relief, 3),
+                planarity=round(planarity, 3),
+                fg_bg_jump=round(fg_bg_jump, 3),
+                anatomy_score=round(anatomy_score, 3),
                 face_confirmed=face_confirmed,
-                reason="High specular reflection with planar glass profile; identified as reflection",
+                reason=f"Wall-flush planar reflection (dZ={fg_bg_jump:.2f}, planarity={planarity:.2f})",
             )
 
-        # RULE D: Real Living Human (Standing, Sitting, or Moving)
-        # Compute fused liveness score
-        liveness_components = []
+        # RULE D: Confirmed 3D Living Human
+        comps = []
         if face_confirmed:
-            liveness_components.append(0.95)
+            comps.append(0.95)
         if has_head_kpts:
-            liveness_components.append(0.85)
+            comps.append(0.86)
         if anatomy_score >= 0.40:
-            liveness_components.append(0.90)
+            comps.append(0.90)
         elif anatomy_score >= 0.20:
-            liveness_components.append(0.70)
-        
-        # Depth relief contribution: real humans have 3D volume
-        if depth_relief >= 0.12:
-            liveness_components.append(0.88)
-        else:
-            liveness_components.append(0.50)
+            comps.append(0.72)
+        comps.append(0.88 if depth_relief >= 0.12 else 0.55)
+        if fg_bg_jump >= 0.18:
+            comps.append(0.90)
+        if flow_mag is not None and flow_mag >= 0.5:
+            comps.append(0.85)
 
-        final_liveness = float(np.mean(liveness_components)) if liveness_components else 0.50
+        final_liveness = float(np.mean(comps)) if comps else 0.50
         is_live = (final_liveness >= 0.60) or face_confirmed or (has_head_kpts and anatomy_score >= 0.30)
 
         return LivenessResult(
@@ -269,9 +256,14 @@ class LivenessVerifier:
             action_pose=action_pose,
             depth_relief=round(depth_relief, 3),
             planarity=round(planarity, 3),
+            fg_bg_jump=round(fg_bg_jump, 3),
             anatomy_score=round(anatomy_score, 3),
             face_confirmed=face_confirmed,
-            reason="Confirmed live 3D human with anatomical skeleton and 3D volume" if is_live else "Low anatomical and depth liveness",
+            reason=(
+                f"Live 3D human confirmed (relief={depth_relief:.2f}, dZ={fg_bg_jump:.2f}, anat={anatomy_score:.2f})"
+                if is_live
+                else "Insufficient 3D & anatomical evidence"
+            ),
         )
 
     @staticmethod
@@ -282,35 +274,24 @@ class LivenessVerifier:
         box_h: int,
         box_w: int,
     ) -> str:
-        """Accurately identify Sitting, Standing, and Upper-Body Desk postures."""
-        # Check arms / hands raised
-        # kpts: 5=LSh, 6=RSh, 9=LWri, 10=RWri
         if vis_fn(9) and vis_fn(5) and kpts[9, 1] < kpts[5, 1] - 15:
             return "HAND RAISED"
         if vis_fn(10) and vis_fn(6) and kpts[10, 1] < kpts[6, 1] - 15:
             return "HAND RAISED"
 
-        # Check full body sitting vs standing:
-        # 11=LHip, 12=RHip, 13=LKnee, 14=RKnee
         if vis_fn(11) and vis_fn(13) and vis_fn(12) and vis_fn(14):
             hip_y = (kpts[11, 1] + kpts[12, 1]) * 0.5
             knee_y = (kpts[13, 1] + kpts[14, 1]) * 0.5
             sh_y = (kpts[5, 1] + kpts[6, 1]) * 0.5 if (vis_fn(5) and vis_fn(6)) else hip_y - 80
             torso_len = max(20.0, abs(hip_y - sh_y))
-            # In a chair/seated, thighs are horizontal, so vertical distance |knee_y - hip_y| is small!
             if abs(knee_y - hip_y) < torso_len * 0.60:
                 return "SITTING"
             return "STANDING"
 
-        # Desk / Table Occlusion: Upper body visible, hips/legs hidden below desk edge
-        # Aspect ratio box_h / box_w is typically ~1.0-1.4 (square-ish upper torso) instead of full-body ~2.2+
         aspect = box_h / max(1.0, float(box_w))
-        if vis_fn(5) and vis_fn(6):
-            if not vis_fn(13) and not vis_fn(14):
-                if aspect < 1.6:
-                    return "SITTING (Desk)"
-
-        if face_confirmed and aspect < 1.5:
+        if vis_fn(5) and vis_fn(6) and not vis_fn(13) and not vis_fn(14):
+            if aspect < 1.65:
+                return "SITTING (Desk)"
+        if face_confirmed and aspect < 1.55:
             return "SITTING"
-
         return "ACTIVE"

@@ -1,14 +1,12 @@
 """
-Multi-Object Tracker, Motion Direction & Real-Time Danger Engine
-================================================================
-Gives the robot real-time spatial awareness:
-  - Assigns stable IDs across frames (person #1, cup #2, spectacles #1)
-  - Computes smoothed velocity vectors & lateral direction (LEFT/RIGHT/UP/DOWN/STILL)
-  - Detects APPROACHING vs RECEDING using combined Depth Anything V2 closeness
-    change + bounding-box scale expansion over a 0.35s window
-  - Flags DANGER / CAUTION collisions and recommends robot steering
-    (PATH CLEAR / STEER LEFT / STEER RIGHT / STOP)
-  - Draws crisp non-overlapping bounding boxes, probability %, closeness, and arrows
+Multi-Object Kalman Tracker, Bayesian Belief, Motion & Collision Danger Engine
+==============================================================================
+Gives the robot smooth 30 FPS spatial awareness without AI box lag:
+  - Constant-Velocity 8-State Kalman Filter + Lucas-Kanade Optical Flow propagation
+  - Bayesian Log-Odds confidence filtering (eliminates 1-frame noise hallucinations)
+  - IoU + Mahalanobis association across AI batches
+  - Smooth motion vectors & APPROACHING vs RECEDING radial danger assessment
+  - Exposes real-time math telemetry (raw conf, belief %, Kalman velocity, liveness)
 """
 
 from collections import deque
@@ -17,6 +15,7 @@ import math
 import time
 import cv2
 import numpy as np
+from kalman_bayesian import KalmanBoxFilter
 
 
 LABEL_COLORS: dict[str, tuple[int, int, int]] = {}
@@ -64,12 +63,14 @@ class Track:
     raw_label: str
     box: list[int]
     confidence: float
+    belief: float
     closeness: float
     zone_depth: str
     est_dist: str
     cx: float
     cy: float
     scale: float
+    kalman: KalmanBoxFilter
     vx: float = 0.0
     vy: float = 0.0
     approach_rate: float = 0.0
@@ -83,18 +84,26 @@ class Track:
     expression: str = ""
     reid: bool = False
     flow_bridged: bool = False
+    is_live_human: bool = True
+    liveness_score: float = 1.0
+    depth_relief: float = 0.0
+    planarity: float = 0.0
+    fg_bg_jump: float = 0.0
+    liveness_reason: str = ""
     last_seen: float = field(default_factory=time.time)
+    last_predict_ts: float = field(default_factory=time.time)
     missed: int = 0
-    history: deque = field(default_factory=lambda: deque(maxlen=36))
+    history: deque = field(default_factory=lambda: deque(maxlen=48))
 
 
 class ObjectTracker:
-    """Maintains tracked objects, motion vectors, and collision threat assessment."""
+    """Maintains 30 FPS Kalman-predicted tracks, Bayesian belief, and collision danger."""
 
     def __init__(self, max_missed_frames: int = 12):
         self.next_id = 1
         self.tracks: dict[int, Track] = {}
         self.max_missed = max_missed_frames
+        self.last_step_ts = time.time()
 
     def update(
         self,
@@ -105,17 +114,54 @@ class ObjectTracker:
         bgr_frame: np.ndarray | None = None,
         flow_tracker=None,
         reid_gallery=None,
+        is_new_ai_batch: bool = True,
     ) -> tuple[list[dict], dict, list[dict]]:
         """
-        Update tracker with current frame detections (already enriched with depth).
-
-        Returns:
-          (active_tracked_dicts, robot_safety_summary, departed_events)
+        Update tracker on every video frame:
+          - Always advances Kalman + Optical Flow prediction over dt (smooth 30 FPS boxes!)
+          - Runs Hungarian-style IoU+Mahalanobis measurement update ONLY when is_new_ai_batch=True
         """
         if now is None:
             now = time.time()
 
-        # Deduplicate overlapping boxes of the same label or eyewear synonyms
+        dt = max(0.008, min(0.15, now - self.last_step_ts))
+        self.last_step_ts = now
+
+        # ── 1. Continuous 30 FPS Kalman + Optical Flow Prediction Step ──────
+        for tr in self.tracks.values():
+            fdx, fdy = 0.0, 0.0
+            if flow_tracker is not None:
+                delta_pt = flow_tracker.predict_box_delta(tr.box)
+                if delta_pt is not None:
+                    fdx, fdy = delta_pt
+            tr.kalman.predict(dt, flow_dx=fdx, flow_dy=fdy)
+            tr.box = tr.kalman.get_box(frame_w, frame_h)
+            tr.cx = (tr.box[0] + tr.box[2]) * 0.5
+            tr.cy = (tr.box[1] + tr.box[3]) * 0.5
+            tr.scale = math.sqrt(max(1.0, (tr.box[2] - tr.box[0]) * (tr.box[3] - tr.box[1])))
+            tr.screen_zone = box_zone(tr.cx / max(1, frame_w), tr.cy / max(1, frame_h))
+            kvx, kvy = tr.kalman.get_velocity()
+            tr.vx, tr.vy = kvx, kvy
+            tr.last_predict_ts = now
+
+            if not is_new_ai_batch:
+                tr.flow_bridged = (abs(fdx) > 0.4 or abs(fdy) > 0.4 or math.hypot(kvx, kvy) > 15.0)
+                tr.history.append((now, tr.cx, tr.cy, tr.scale, tr.closeness))
+                self._compute_motion(tr, frame_w, frame_h, now)
+                self._assess_threat(tr, frame_w, frame_h)
+
+        # Inter-frame fast path: skip redundant stale detection re-matching!
+        if not is_new_ai_batch:
+            active = [
+                self._to_dict(tr, frame_w, frame_h)
+                for tr in self.tracks.values()
+                if tr.kalman.confirmed and tr.missed <= 6
+            ]
+            active.sort(key=lambda x: (x["danger_score"], x["closeness"], x["belief"]), reverse=True)
+            safety = self._compute_robot_safety(active, frame_w)
+            return active, safety, []
+
+        # ── 2. New AI Batch Arrival: Deduplicate & Associate ────────────────
         ordered = sorted(raw_detections, key=lambda d: d["confidence"], reverse=True)
         eyewear = {"spectacles", "sunglasses", "eyeglasses"}
         dets: list[dict] = []
@@ -131,7 +177,6 @@ class ObjectTracker:
             if not is_dup:
                 dets.append(d)
 
-        # Greedy matching by IoU + normalized center proximity
         matched_tracks: set[int] = set()
         matched_dets: set[int] = set()
         candidates: list[tuple[float, int, int]] = []
@@ -139,17 +184,17 @@ class ObjectTracker:
         diag = max(1.0, math.hypot(frame_w, frame_h))
         for tid, tr in self.tracks.items():
             for di, d in enumerate(dets):
-                # Allow matching same label, or high-IoU label switch (e.g. slight flicker)
                 iou = compute_iou(tr.box, d["box"])
                 dcx = (d["box"][0] + d["box"][2]) * 0.5
                 dcy = (d["box"][1] + d["box"][3]) * 0.5
                 dist_norm = math.hypot(dcx - tr.cx, dcy - tr.cy) / diag
+                mahal = tr.kalman.mahalanobis_distance(d["box"])
 
                 same_cls = tr.label.lower() == d["label"].lower()
-                if same_cls and (iou > 0.15 or dist_norm < 0.16):
-                    score = iou * 2.0 + (1.0 - dist_norm)
+                if same_cls and (iou > 0.12 or dist_norm < 0.18 or mahal < 3.5):
+                    score = iou * 2.5 + max(0.0, 1.2 - dist_norm * 2.0) - min(1.0, mahal * 0.15)
                     candidates.append((score, tid, di))
-                elif iou > 0.55:
+                elif iou > 0.52:
                     score = iou * 1.4
                     candidates.append((score, tid, di))
 
@@ -161,67 +206,58 @@ class ObjectTracker:
             matched_dets.add(di)
             self._update_track(self.tracks[tid], dets[di], frame_w, frame_h, now)
 
-        # Handle unmatched tracks (optical-flow bridge up to 4 frames) & archive departed ones
+        # ── 3. Unmatched Tracks: Decay Belief & Retire Stale/Noise Blips ────
         departed: list[dict] = []
         to_delete: list[int] = []
         for tid, tr in self.tracks.items():
             if tid not in matched_tracks:
                 tr.missed += 1
-                tr.flow_bridged = False
-                if tr.missed <= 4 and flow_tracker is not None and len(tr.history) >= 1:
-                    shifted = flow_tracker.predict_box_shift(tr.box, frame_w, frame_h)
-                    if shifted is not None:
-                        tr.box = shifted
-                        tr.cx = (shifted[0] + shifted[2]) * 0.5
-                        tr.cy = (shifted[1] + shifted[3]) * 0.5
-                        tr.screen_zone = box_zone(tr.cx / max(1, frame_w), tr.cy / max(1, frame_h))
-                        tr.confidence = max(0.15, tr.confidence * 0.94)
-                        tr.flow_bridged = True
-                        tr.last_seen = now
-                        tr.history.append((now, tr.cx, tr.cy, tr.scale, tr.closeness))
-                        self._compute_motion(tr, frame_w, frame_h, now)
-                        self._assess_threat(tr, frame_w, frame_h)
+                tr.belief = tr.kalman.update(tr.box, 0.0, is_miss=True)
+                tr.flow_bridged = (tr.missed <= 5)
+                tr.history.append((now, tr.cx, tr.cy, tr.scale, tr.closeness))
+                self._compute_motion(tr, frame_w, frame_h, now)
+                self._assess_threat(tr, frame_w, frame_h)
 
-                if tr.missed > self.max_missed:
-                    if reid_gallery is not None:
-                        reid_gallery.mark_departed(tid)
-                    departed.append({
-                        "track_id": tid,
-                        "label": tr.label,
-                        "last_zone": tr.screen_zone,
-                        "last_closeness": tr.closeness,
-                        "last_motion": tr.motion_label,
-                        "time": time.strftime("%H:%M:%S"),
-                    })
+                # Immediately prune unconfirmed 1-frame noise blips after 2 misses
+                should_retire = (tr.missed > self.max_missed) or (not tr.kalman.confirmed and tr.missed >= 2)
+                if should_retire:
+                    if tr.kalman.confirmed:
+                        if reid_gallery is not None:
+                            reid_gallery.mark_departed(tid)
+                        departed.append({
+                            "track_id": tid,
+                            "label": tr.label,
+                            "last_zone": tr.screen_zone,
+                            "last_closeness": tr.closeness,
+                            "last_motion": tr.motion_label,
+                            "time": time.strftime("%H:%M:%S"),
+                        })
                     to_delete.append(tid)
         for tid in to_delete:
             del self.tracks[tid]
 
-        # Spawn new tracks for unmatched detections (check VisualReIDGallery for returning objects)
+        # ── 4. Spawn New Tracks & Refresh Re-ID Prototypes ──────────────────
         for di, d in enumerate(dets):
             if di in matched_dets:
                 continue
             tr = self._create_track(d, frame_w, frame_h, now)
             if reid_gallery is not None and bgr_frame is not None:
-                old_id, sim = reid_gallery.match_returning_track(bgr_frame, tr.box, tr.label)
+                old_id, _ = reid_gallery.match_returning_track(bgr_frame, tr.box, tr.label)
                 if old_id is not None:
                     tr.reid = True
             self.tracks[tr.track_id] = tr
 
-        # Refresh visual prototypes for confidently visible tracks
         if reid_gallery is not None and bgr_frame is not None:
             for tid, tr in self.tracks.items():
-                if tr.missed == 0:
+                if tr.missed == 0 and tr.kalman.confirmed:
                     reid_gallery.register(tid, tr.label, bgr_frame, tr.box, tr.confidence)
 
-        # Build sorted output list (active or flow-bridged on this frame)
         active = [
             self._to_dict(tr, frame_w, frame_h)
             for tr in self.tracks.values()
-            if tr.missed == 0 or tr.flow_bridged
+            if tr.kalman.confirmed and (tr.missed == 0 or tr.missed <= 5)
         ]
-        active.sort(key=lambda x: (x["danger_score"], x["closeness"], x["confidence"]), reverse=True)
-
+        active.sort(key=lambda x: (x["danger_score"], x["closeness"], x["belief"]), reverse=True)
         safety = self._compute_robot_safety(active, frame_w)
         return active, safety, departed
 
@@ -232,24 +268,35 @@ class ObjectTracker:
         area = max(1.0, (x2 - x1) * (y2 - y1))
         scale = math.sqrt(area)
         closeness = float(d.get("closeness", 0.0))
+        conf = float(d["confidence"])
+        kf = KalmanBoxFilter([x1, y1, x2, y2], initial_conf=conf)
 
         tr = Track(
             track_id=self.next_id,
             label=d["label"],
             raw_label=d.get("raw_label", d["label"]),
-            box=[x1, y1, x2, y2],
-            confidence=float(d["confidence"]),
+            box=kf.get_box(frame_w, frame_h),
+            confidence=conf,
+            belief=kf.get_belief_prob(),
             closeness=closeness,
             zone_depth=d.get("zone", "UNKNOWN"),
             est_dist=d.get("est_dist", "?"),
             cx=cx,
             cy=cy,
             scale=scale,
+            kalman=kf,
             screen_zone=box_zone(cx / max(1, frame_w), cy / max(1, frame_h)),
             pose_action=d.get("pose_action", ""),
             expression=d.get("expression", ""),
             reid=bool(d.get("reid", False)),
+            is_live_human=bool(d.get("is_live_human", True)),
+            liveness_score=float(d.get("liveness_score", 1.0)),
+            depth_relief=float(d.get("depth_relief", 0.0)),
+            planarity=float(d.get("planarity", 0.0)),
+            fg_bg_jump=float(d.get("fg_bg_jump", 0.0)),
+            liveness_reason=str(d.get("liveness_reason", "")),
             last_seen=now,
+            last_predict_ts=now,
         )
         tr.history.append((now, cx, cy, scale, closeness))
         self.next_id += 1
@@ -257,24 +304,20 @@ class ObjectTracker:
         return tr
 
     def _update_track(self, tr: Track, d: dict, frame_w: int, frame_h: int, now: float) -> None:
-        x1, y1, x2, y2 = d["box"]
-        new_cx = (x1 + x2) * 0.5
-        new_cy = (y1 + y2) * 0.5
-        new_scale = math.sqrt(max(1.0, (x2 - x1) * (y2 - y1)))
+        raw_conf = float(d["confidence"])
+        tr.belief = tr.kalman.update(d["box"], raw_conf, is_miss=False)
+        tr.box = tr.kalman.get_box(frame_w, frame_h)
+        tr.cx = (tr.box[0] + tr.box[2]) * 0.5
+        tr.cy = (tr.box[1] + tr.box[3]) * 0.5
+        tr.scale = math.sqrt(max(1.0, (tr.box[2] - tr.box[0]) * (tr.box[3] - tr.box[1])))
+        kvx, kvy = tr.kalman.get_velocity()
+        tr.vx, tr.vy = kvx, kvy
+
         new_close = float(d.get("closeness", tr.closeness))
-
-        # Smooth center, scale, and depth closeness with EMA
-        alpha_pos = 0.45
-        alpha_depth = 0.35
-        tr.cx = alpha_pos * new_cx + (1.0 - alpha_pos) * tr.cx
-        tr.cy = alpha_pos * new_cy + (1.0 - alpha_pos) * tr.cy
-        tr.scale = alpha_pos * new_scale + (1.0 - alpha_pos) * tr.scale
-        tr.closeness = alpha_depth * new_close + (1.0 - alpha_depth) * tr.closeness
-
-        tr.box = [x1, y1, x2, y2]
+        tr.closeness = 0.40 * new_close + 0.60 * tr.closeness
         tr.label = d["label"]
         tr.raw_label = d.get("raw_label", d["label"])
-        tr.confidence = float(d["confidence"])
+        tr.confidence = raw_conf
         tr.zone_depth = d.get("zone", tr.zone_depth)
         tr.est_dist = d.get("est_dist", tr.est_dist)
         tr.screen_zone = box_zone(tr.cx / max(1, frame_w), tr.cy / max(1, frame_h))
@@ -284,6 +327,16 @@ class ObjectTracker:
             tr.expression = d["expression"]
         if d.get("reid"):
             tr.reid = True
+
+        # Smooth liveness hysteresis
+        if "liveness_score" in d:
+            tr.liveness_score = 0.65 * float(d["liveness_score"]) + 0.35 * tr.liveness_score
+            tr.is_live_human = bool(d.get("is_live_human", True))
+            tr.depth_relief = float(d.get("depth_relief", tr.depth_relief))
+            tr.planarity = float(d.get("planarity", tr.planarity))
+            tr.fg_bg_jump = float(d.get("fg_bg_jump", tr.fg_bg_jump))
+            tr.liveness_reason = str(d.get("liveness_reason", tr.liveness_reason))
+
         tr.flow_bridged = False
         tr.last_seen = now
         tr.missed = 0
@@ -293,7 +346,6 @@ class ObjectTracker:
         self._assess_threat(tr, frame_w, frame_h)
 
     def _compute_motion(self, tr: Track, frame_w: int, frame_h: int, now: float) -> None:
-        """Compare smoothed state against ~0.35s ago to avoid single-frame jitter."""
         if len(tr.history) < 3:
             return
 
@@ -305,10 +357,11 @@ class ObjectTracker:
                 break
 
         dt = max(0.08, now - ref[0])
-        vx = (tr.cx - ref[1]) / dt
-        vy = (tr.cy - ref[2]) / dt
-        tr.vx = 0.5 * vx + 0.5 * tr.vx
-        tr.vy = 0.5 * vy + 0.5 * tr.vy
+        vx_hist = (tr.cx - ref[1]) / dt
+        vy_hist = (tr.cy - ref[2]) / dt
+        # Blend Kalman velocity with historical window velocity
+        tr.vx = 0.55 * tr.vx + 0.45 * vx_hist
+        tr.vy = 0.55 * tr.vy + 0.45 * vy_hist
 
         norm_vx = tr.vx / max(1, frame_w)
         norm_vy = tr.vy / max(1, frame_h)
@@ -325,10 +378,9 @@ class ObjectTracker:
             v_dir = "DOWN" if norm_vy > 0 else "UP"
             tr.lateral_dir = f"{v_dir}-{h_dir}"
 
-        # Radial motion (coming towards robot vs moving away)
         ref_scale = max(1.0, ref[3])
-        scale_rate = ((tr.scale - ref_scale) / ref_scale) / dt   # fraction/sec
-        close_rate = (tr.closeness - ref[4]) / dt                 # closeness pts/sec
+        scale_rate = ((tr.scale - ref_scale) / ref_scale) / dt
+        close_rate = (tr.closeness - ref[4]) / dt
         tr.approach_rate = round(scale_rate * 100.0 + close_rate * 0.8, 1)
 
         if (scale_rate > 0.14 and close_rate > -2.0) or (close_rate > 9.0 and scale_rate > 0.03):
@@ -346,7 +398,6 @@ class ObjectTracker:
             tr.motion_label = f"MOVING {tr.lateral_dir}" if tr.lateral_dir != "STILL" else "STILL"
 
     def _assess_threat(self, tr: Track, frame_w: int, frame_h: int) -> None:
-        """Compute real-time collision threat score (0-100) and DANGER/CAUTION/SAFE level."""
         x1, y1, x2, y2 = tr.box
         area_ratio = ((x2 - x1) * (y2 - y1)) / float(max(1, frame_w * frame_h))
         cx_norm = tr.cx / max(1, frame_w)
@@ -354,31 +405,23 @@ class ObjectTracker:
         is_human = tr.label.lower() == "person"
 
         score = 0.0
-        # Closeness base contribution
         if tr.closeness >= 50:
             score += (tr.closeness - 45) * 0.85
-
-        # Strong boost when actively coming toward the robot
         if tr.radial_dir == "APPROACHING":
             score += 36.0 + min(30.0, max(0.0, tr.approach_rate) * 0.6)
         elif tr.lateral_dir != "STILL" and tr.closeness >= 65 and in_corridor:
             score += 18.0
-
-        # Corridor + size + human priority
         if in_corridor:
             score += 12.0
         if area_ratio >= 0.25:
             score += 16.0
         if is_human and (tr.radial_dir == "APPROACHING" or tr.closeness >= 75):
             score += 10.0
-
-        # Reduce false alarm if object is clearly going away
         if tr.radial_dir == "RECEDING":
             score *= 0.45
 
         tr.danger_score = int(np.clip(score, 0, 100))
 
-        # Threat classification (require >=5 tracked frames and meaningful closeness/size)
         stable_track = len(tr.history) >= 5
         meaningful_size = area_ratio >= 0.035 and (0.08 <= cx_norm <= 0.92) and tr.closeness >= 36
         if stable_track and meaningful_size and (
@@ -408,7 +451,6 @@ class ObjectTracker:
         cautions = [d for d in active if d["threat"] == "CAUTION"]
         closest = max(active, key=lambda d: d["closeness"])
 
-        # Determine clear lane for steering advice
         left_blocked = any(d["cx_norm"] < 0.38 and (d["closeness"] >= 62 or d["threat"] != "SAFE") for d in active)
         center_blocked = any(0.28 <= d["cx_norm"] <= 0.72 and (d["closeness"] >= 60 or d["threat"] != "SAFE") for d in active)
         right_blocked = any(d["cx_norm"] > 0.62 and (d["closeness"] >= 62 or d["threat"] != "SAFE") for d in active)
@@ -462,9 +504,9 @@ class ObjectTracker:
     def _to_dict(self, tr: Track, frame_w: int, frame_h: int) -> dict:
         base_color = get_label_color(tr.label)
         if tr.threat == "DANGER":
-            disp_color = (40, 40, 255)      # Bold red BGR
+            disp_color = (40, 40, 255)
         elif tr.threat == "CAUTION":
-            disp_color = (0, 185, 255)      # Amber BGR
+            disp_color = (0, 185, 255)
         else:
             disp_color = base_color
 
@@ -473,6 +515,8 @@ class ObjectTracker:
             "label": tr.label,
             "raw_label": tr.raw_label,
             "confidence": round(tr.confidence, 3),
+            "belief": round(tr.belief, 3),
+            "confirmed": tr.kalman.confirmed,
             "box": tr.box,
             "color": bgr_to_hex(disp_color),
             "closeness": round(tr.closeness, 1),
@@ -492,14 +536,17 @@ class ObjectTracker:
             "expression": tr.expression,
             "reid": tr.reid,
             "flow_bridged": tr.flow_bridged,
+            "is_live_human": tr.is_live_human,
+            "liveness_score": round(tr.liveness_score, 3),
+            "depth_relief": round(tr.depth_relief, 3),
+            "planarity": round(tr.planarity, 3),
+            "fg_bg_jump": round(tr.fg_bg_jump, 3),
+            "liveness_reason": tr.liveness_reason,
         }
 
 
 def draw_tracked_overlay(frame: np.ndarray, detections: list[dict], safety: dict, pulse_on: bool = True) -> None:
-    """
-    Draw clean, non-overlapping bounding rectangles, top probability+depth labels,
-    motion direction arrows, and real-time collision alert banner.
-    """
+    """Draw crisp bounding rectangles, calibrated probability+belief, and motion arrows."""
     h, w = frame.shape[:2]
     used_label_rects: list[tuple[int, int, int, int]] = []
     font = cv2.FONT_HERSHEY_SIMPLEX
@@ -509,7 +556,7 @@ def draw_tracked_overlay(frame: np.ndarray, detections: list[dict], safety: dict
         x1, y1, x2, y2 = d["box"]
         threat = d["threat"]
         label = d["label"]
-        conf = d["confidence"]
+        conf = d.get("belief", d["confidence"])
         closeness = int(round(d["closeness"]))
 
         if threat == "DANGER":
@@ -524,8 +571,7 @@ def draw_tracked_overlay(frame: np.ndarray, detections: list[dict], safety: dict
 
         cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
 
-        # Top label: "person 89% | ~0.9m | Smiling · HAND RAISED" or "spectacles 52% [Re-ID] | ~0.9m"
-        reid_tag = " [Re-ID]" if d.get("reid") else (" [Flow]" if d.get("flow_bridged") else "")
+        reid_tag = " [Re-ID]" if d.get("reid") else (" [KF+Flow]" if d.get("flow_bridged") else "")
         human_extra = ""
         if label.lower() == "person":
             parts = [p for p in (d.get("expression"), d.get("pose_action")) if p and p not in ("ACTIVE", "Neutral")]
@@ -573,7 +619,6 @@ def draw_tracked_overlay(frame: np.ndarray, detections: list[dict], safety: dict
         txt_color = (15, 15, 20) if lum > 155 else (255, 255, 255)
         cv2.putText(frame, tag, (lx1 + pad_x, ly2 - pad_y), font, fs, txt_color, th, cv2.LINE_AA)
 
-        # Clean motion direction arrow for moving objects
         vx, vy = d["vx"], d["vy"]
         speed = math.hypot(vx, vy)
         if speed > 35.0:
@@ -584,7 +629,6 @@ def draw_tracked_overlay(frame: np.ndarray, detections: list[dict], safety: dict
             ey = int(np.clip(cy + (vy / speed) * scale_px, 0, h - 1))
             cv2.arrowedLine(frame, (cx, cy), (ex, ey), color, 3, cv2.LINE_AA, tipLength=0.35)
 
-    # Top safety alert strip if DANGER or CAUTION
     level = safety.get("level", "SAFE")
     if level == "DANGER":
         overlay = frame.copy()

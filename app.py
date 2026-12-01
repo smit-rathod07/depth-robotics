@@ -54,7 +54,7 @@ load_env()
 OLLAMA_API_KEY = os.environ.get("OLLAMA_API_KEY", "")
 MEMORY_FILE = os.path.join(BASE_DIR, "detection_memory.json")
 
-INPUT_SIZE = 512
+INPUT_SIZE = 384
 CAMERA_INDEX = 0
 SERVER_BOOT_ID = str(int(time.time()))
 
@@ -78,7 +78,9 @@ latest_raw_frame: np.ndarray | None = None
 latest_rgb_frame: np.ndarray | None = None
 latest_depth_vis: np.ndarray | None = None
 latest_depth_map: np.ndarray | None = None
+latest_jpeg_bytes: bytes | None = None
 latest_tracked: list[dict] = []
+latest_math_logs: deque = deque(maxlen=25)
 latest_safety: dict = {
     "level": "SAFE",
     "headline": "Vision System Initializing…",
@@ -88,15 +90,18 @@ latest_safety: dict = {
     "caution_count": 0,
 }
 
-active_ui_tab = "vision"  # "vision" | "slam" | "rl" | "hardware"
+active_ui_tab = "vision"  # "vision" | "math" | "slam" | "rl" | "hardware"
 view_mode = "rgb"         # "rgb" | "depth" | "split"
+speed_mode = "fluent"     # "fluent" | "precision"
 show_skeleton = True
 show_flow = True
 conf_threshold = 0.25
 fps_value = 0.0
+ai_hz_val = 0.0
 yolo_ms_val = 0.0
 depth_ms_val = 0.0
 pose_ms_val = 0.0
+flow_ms_val = 0.0
 latest_flow_info: dict = {"points": 0, "camera_moving": False}
 running = True
 
@@ -274,6 +279,7 @@ HTML_TEMPLATE = r"""
             <h1>ROBOT VISION & AUTONOMOUS AGENT</h1>
             <div class="main-tabs">
                 <button class="mtab-btn active" id="tab-v" onclick="switchMainTab('vision')">👁️ Vision Pro</button>
+                <button class="mtab-btn" id="tab-m" onclick="switchMainTab('math')">🧮 CV Math</button>
                 <button class="mtab-btn" id="tab-s" onclick="switchMainTab('slam')">🗺️ 2D SLAM & Map</button>
                 <button class="mtab-btn" id="tab-r" onclick="switchMainTab('rl')">🧠 RL Learning</button>
                 <button class="mtab-btn" id="tab-h" onclick="switchMainTab('hardware')">🔌 Hardware</button>
@@ -286,6 +292,7 @@ HTML_TEMPLATE = r"""
             <button class="tab-btn" id="tab-split" onclick="setViewMode('split')">Split</button>
             <button class="tab-btn" id="tab-skel" onclick="toggleOpt('skeleton')">🦴 Skeleton</button>
             <button class="tab-btn" id="tab-flow" onclick="toggleOpt('flow')">🌊 Flow</button>
+            <button class="tab-btn active" id="tab-speed" onclick="toggleSpeedMode()" title="Switch between 30Hz Fluent (FP16 + staggered World/Depth) and Precision (full every tick)">⚡ Fluent 30Hz</button>
         </div>
 
         <div class="stats">
@@ -348,6 +355,51 @@ HTML_TEMPLATE = r"""
                         <button onclick="sendManualMotor('TURN_LEFT')">⬅ Left</button>
                         <button onclick="sendManualMotor('TURN_RIGHT')">➡ Right</button>
                         <button class="danger" onclick="sendManualMotor('STOP')">⏹ Stop</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 5. CV Math & Failure Analyzer Panel -->
+            <div id="math-container" style="display:none;width:100%;height:100%;flex-direction:column;gap:12px;padding:18px;overflow-y:auto;background:#0a0d18;">
+                <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px 16px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                        <h3 style="font-size:14px;color:#38bdf8;">🧮 Real-Time Detection Math & Failure Analyzer</h3>
+                        <span class="badge b-blue" id="math-mode-badge">FLUENT 30Hz (FP16 + STAGGERED)</span>
+                    </div>
+                    <div style="font-size:11px;color:#94a3b8;line-height:1.5;">
+                        Pipeline: <b>Capture (30 FPS)</b> → <b>LK Optical Flow Warp</b> (lag comp) →
+                        <b>8D Kalman Filter</b> <code>[cx, cy, w, h, vx, vy, vw, vh]</code> →
+                        <b>Bayesian Log-Odds Belief</b> <code>L_t = L_{t-1} + log(P/(1-P))</code> →
+                        <b>Least-Squares Plane R² + Relief σZ + FG-BG ΔZ Liveness</b>
+                    </div>
+                </div>
+
+                <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px 16px;">
+                    <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">Active Track State Vectors (Live Kinematics & 3D Spoof Telemetry)</h4>
+                    <div style="overflow-x:auto;">
+                        <table style="width:100%;border-collapse:collapse;font-size:11px;text-align:left;">
+                            <thead>
+                                <tr style="color:#64748b;border-bottom:1px solid #222b46;">
+                                    <th style="padding:5px;">Track</th>
+                                    <th style="padding:5px;">Raw → Belief</th>
+                                    <th style="padding:5px;">Kalman Velocity</th>
+                                    <th style="padding:5px;">Relief σZ</th>
+                                    <th style="padding:5px;">Plane R²</th>
+                                    <th style="padding:5px;">FG-BG ΔZ</th>
+                                    <th style="padding:5px;">Liveness / Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="math-tracks-body">
+                                <tr><td colspan="7" style="color:#64748b;padding:8px;">Waiting for tracked objects…</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px 16px;flex:1;min-height:160px;overflow-y:auto;">
+                    <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">Spoof Rejection & 3D Liveness Audit Log</h4>
+                    <div id="math-audit-log" style="display:flex;flex-direction:column;gap:5px;font-size:11px;font-family:ui-monospace,monospace;">
+                        <div style="color:#64748b;">No liveness events recorded yet…</div>
                     </div>
                 </div>
             </div>
@@ -440,16 +492,42 @@ HTML_TEMPLATE = r"""
 
         function switchMainTab(tab) {
             currentMainTab = tab;
-            ['v', 's', 'r', 'h'].forEach(k => {
+            ['v', 'm', 's', 'r', 'h'].forEach(k => {
                 const b = document.getElementById('tab-' + k);
                 if (b) b.className = 'mtab-btn' + ((tab[0] === k) ? ' active' : '');
             });
 
             document.getElementById('vision-container').style.display = (tab === 'vision') ? 'flex' : 'none';
+            document.getElementById('math-container').style.display = (tab === 'math') ? 'flex' : 'none';
             document.getElementById('slam-container').style.display = (tab === 'slam') ? 'flex' : 'none';
             document.getElementById('rl-container').style.display = (tab === 'rl') ? 'flex' : 'none';
             document.getElementById('hw-container').style.display = (tab === 'hardware') ? 'flex' : 'none';
             document.getElementById('view-mode-tabs').style.display = (tab === 'vision') ? 'flex' : 'none';
+        }
+
+        async function toggleSpeedMode() {
+            const r = await fetch('/api/speed_mode/toggle', {method:'POST'});
+            const res = await r.json();
+            syncSpeedBtn(res.speed_mode);
+        }
+
+        function syncSpeedBtn(mode) {
+            const btn = document.getElementById('tab-speed');
+            const badge = document.getElementById('math-mode-badge');
+            if (btn) {
+                if (mode === 'fluent') {
+                    btn.textContent = '⚡ Fluent 30Hz';
+                    btn.className = 'tab-btn active';
+                } else {
+                    btn.textContent = '🔬 Precision';
+                    btn.className = 'tab-btn';
+                }
+            }
+            if (badge) {
+                badge.textContent = (mode === 'fluent')
+                    ? 'FLUENT 30Hz (FP16 + STAGGERED)'
+                    : 'PRECISION (FULL WORLD + DEPTH)';
+            }
         }
 
         async function setViewMode(m) {
@@ -587,10 +665,14 @@ HTML_TEMPLATE = r"""
                 }
 
                 // FPS & Latency
-                document.getElementById('fps-d').textContent = d.fps.toFixed(1) + ' FPS';
+                const aiHz = d.ai_hz || 0;
+                const flowMs = d.flow_ms || 0;
+                document.getElementById('fps-d').textContent =
+                    d.fps.toFixed(1) + ' FPS | AI ' + aiHz.toFixed(1) + 'Hz';
                 document.getElementById('ms-d').textContent =
-                    'YOLO ' + d.yolo_ms.toFixed(0) + 'ms | Depth ' + d.depth_ms.toFixed(0) + 'ms';
+                    'YOLO ' + d.yolo_ms.toFixed(0) + 'ms | Flow ' + flowMs.toFixed(1) + 'ms | Depth ' + d.depth_ms.toFixed(0) + 'ms';
                 document.getElementById('obj-count').textContent = d.detections.length + ' live';
+                if (d.speed_mode) syncSpeedBtn(d.speed_mode);
 
                 // Safety Bar
                 const sb = document.getElementById('safety-bar');
@@ -598,13 +680,14 @@ HTML_TEMPLATE = r"""
                 document.getElementById('safety-text').textContent = d.safety.headline;
                 document.getElementById('steer-pill').textContent = d.safety.steering;
 
-                // Live Detections List with Liveness Badges & Metric Distance
+                // Live Detections List with Bayesian Belief & Liveness Badges
                 const dl = document.getElementById('det-list');
                 if (d.detections.length === 0) {
                     dl.innerHTML = '<li style="color:#64748b;font-size:11px;padding:8px;">Scanning visual scene…</li>';
                 } else {
                     dl.innerHTML = d.detections.map(x => {
                         const p = Math.round(x.confidence * 100);
+                        const bel = Math.round((x.belief !== undefined ? x.belief : x.confidence) * 100);
                         const isLive = x.is_live_human !== false;
                         const liveBadge = (x.label.toLowerCase() === 'person')
                             ? (isLive ? '<span class="liveness-live">LIVE 3D</span>' : '<span class="liveness-filter">FILTERED</span>')
@@ -616,7 +699,7 @@ HTML_TEMPLATE = r"""
                             '<div class="det-top">' +
                             '<span class="det-label">' + x.label + ' <span style="color:#64748b;font-size:10px;">#' + x.track_id + '</span></span>' +
                             liveBadge + poseTag +
-                            '<span style="margin-left:auto;font-weight:700;color:#38bdf8;">' + p + '%</span>' +
+                            '<span style="margin-left:auto;font-weight:700;color:#38bdf8;" title="Raw ' + p + '% / Bayesian Belief ' + bel + '%">B:' + bel + '%</span>' +
                             '</div>' +
                             '<div class="det-meta">' +
                             metricPill +
@@ -624,6 +707,50 @@ HTML_TEMPLATE = r"""
                             '</div>' +
                             '</li>';
                     }).join('');
+                }
+
+                // Update CV Math & Failure Analyzer tab if open
+                if (currentMainTab === 'math') {
+                    const mtb = document.getElementById('math-tracks-body');
+                    if (d.detections.length === 0) {
+                        mtb.innerHTML = '<tr><td colspan="7" style="color:#64748b;padding:8px;">No active confirmed tracks…</td></tr>';
+                    } else {
+                        mtb.innerHTML = d.detections.map(x => {
+                            const rawP = Math.round((x.confidence || 0) * 100);
+                            const belP = Math.round((x.belief !== undefined ? x.belief : (x.confidence || 0)) * 100);
+                            const vx = (x.vx !== undefined) ? x.vx.toFixed(1) : '0.0';
+                            const vy = (x.vy !== undefined) ? x.vy.toFixed(1) : '0.0';
+                            const rel = (x.depth_relief !== undefined) ? x.depth_relief.toFixed(3) : '—';
+                            const r2 = (x.planarity !== undefined) ? x.planarity.toFixed(2) : '—';
+                            const dz = (x.fg_bg_jump !== undefined) ? x.fg_bg_jump.toFixed(2) : '—';
+                            const st = x.liveness_reason || (x.is_live_human ? 'LIVE' : 'FILTERED');
+                            return '<tr style="border-bottom:1px solid #1a2138;">' +
+                                '<td style="padding:5px;color:#f1f5f9;font-weight:600;">#' + x.track_id + ' ' + x.label + '</td>' +
+                                '<td style="padding:5px;color:#38bdf8;">' + rawP + '% → <b>' + belP + '%</b></td>' +
+                                '<td style="padding:5px;color:#cbd5e1;">(' + vx + ', ' + vy + ') px/s</td>' +
+                                '<td style="padding:5px;color:#cbd5e1;">' + rel + '</td>' +
+                                '<td style="padding:5px;color:' + ((x.planarity || 0) >= 0.9 ? '#f87171' : '#4ade80') + ';">' + r2 + '</td>' +
+                                '<td style="padding:5px;color:#cbd5e1;">' + dz + '</td>' +
+                                '<td style="padding:5px;color:#94a3b8;">' + st + '</td>' +
+                                '</tr>';
+                        }).join('');
+                    }
+                    const mal = document.getElementById('math-audit-log');
+                    const logs = d.math_logs || [];
+                    if (logs.length === 0) {
+                        mal.innerHTML = '<div style="color:#64748b;">No liveness events recorded yet…</div>';
+                    } else {
+                        mal.innerHTML = logs.map(ev => {
+                            const isRej = ev.decision === 'REJECT_SPOOF';
+                            const col = isRej ? '#f87171' : '#4ade80';
+                            return '<div style="padding:4px 8px;border-radius:6px;background:#0f1426;border-left:3px solid ' + col + ';">' +
+                                '<span style="color:#64748b;">[' + ev.time + ']</span> ' +
+                                '<b style="color:' + col + ';">' + ev.decision + '</b> ' +
+                                '<span style="color:#f1f5f9;">' + ev.category + ' → ' + ev.label + '</span> ' +
+                                '<span style="color:#94a3b8;">(conf=' + ev.conf + ', R²=' + ev.r2 + ', σZ=' + ev.relief + ', ΔZ=' + ev.dz + ') — ' + ev.reason + '</span>' +
+                                '</div>';
+                        }).join('');
+                    }
                 }
 
                 // SLAM status
@@ -684,15 +811,13 @@ HTML_TEMPLATE = r"""
 
 
 # ─── Frame Processing Helpers & Overlays ──────────────────────────────────────
-def get_current_jpeg() -> bytes | None:
-    with state_lock:
-        rgb_frame = latest_rgb_frame
-        depth_frame = latest_depth_vis
-        mode = view_mode
-
+def encode_view_jpeg(
+    rgb_frame: np.ndarray | None,
+    depth_frame: np.ndarray | None,
+    mode: str,
+) -> bytes | None:
     if rgb_frame is None:
         return None
-
     if mode == "depth" and depth_frame is not None:
         out = depth_frame
     elif mode == "split" and depth_frame is not None:
@@ -704,9 +829,18 @@ def get_current_jpeg() -> bytes | None:
         out = np.hstack([left, right])
     else:
         out = rgb_frame
-
-    _, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 84])
+    _, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 82])
     return jpg.tobytes()
+
+
+def get_current_jpeg() -> bytes | None:
+    with state_lock:
+        if latest_jpeg_bytes is not None:
+            return latest_jpeg_bytes
+        rgb_frame = latest_rgb_frame
+        depth_frame = latest_depth_vis
+        mode = view_mode
+    return encode_view_jpeg(rgb_frame, depth_frame, mode)
 
 
 def generate_frames():
@@ -769,20 +903,38 @@ def api_detections():
         dets = list(latest_tracked)
         safety = dict(latest_safety)
         flow_info = dict(latest_flow_info)
+        math_logs = list(latest_math_logs)
     return jsonify({
         "server_id": SERVER_BOOT_ID,
         "detections": dets,
         "safety": safety,
         "flow": flow_info,
         "fps": fps_value,
+        "ai_hz": ai_hz_val,
         "yolo_ms": yolo_ms_val,
         "depth_ms": depth_ms_val,
         "pose_ms": pose_ms_val,
+        "flow_ms": flow_ms_val,
+        "speed_mode": speed_mode,
+        "math_logs": math_logs,
         "threshold": conf_threshold,
         "view_mode": view_mode,
         "show_skeleton": show_skeleton,
         "show_flow": show_flow,
     })
+
+
+@app.route("/api/speed_mode/<mode>", methods=["POST"])
+def api_speed_mode(mode: str):
+    global speed_mode
+    target = mode.lower().strip()
+    if target == "toggle":
+        target = "precision" if speed_mode == "fluent" else "fluent"
+    if fusion_detector is not None:
+        speed_mode = fusion_detector.set_speed_mode(target)
+    elif target in ("fluent", "precision"):
+        speed_mode = target
+    return jsonify({"speed_mode": speed_mode})
 
 
 @app.route("/api/slam/status")
@@ -905,9 +1057,9 @@ def api_train_status():
 # ─── Ultra-Smooth Asynchronous Vision & Robotics Architecture ────────────────
 def main():
     global fusion_detector, fine_tuner, depth_est, pose_expr, flow_tracker, reid_gallery, tracker
-    global latest_raw_frame, latest_rgb_frame, latest_depth_vis, latest_depth_map
+    global latest_raw_frame, latest_rgb_frame, latest_depth_vis, latest_depth_map, latest_jpeg_bytes
     global latest_tracked, latest_safety, latest_flow_info
-    global fps_value, yolo_ms_val, depth_ms_val, pose_ms_val, running
+    global fps_value, ai_hz_val, yolo_ms_val, depth_ms_val, pose_ms_val, flow_ms_val, running
 
     print("=" * 72)
     print("  🤖 ROBOT VISION & AUTONOMOUS AGENT CONSOLE — PRO 30+ FPS ENGINE")
@@ -935,6 +1087,7 @@ def main():
         initial_custom_classes=memory.get_classes(),
         imgsz=INPUT_SIZE,
         device=device,
+        speed_mode=speed_mode,
     )
     fine_tuner = CustomFineTuner(base_dir=BASE_DIR, on_model_ready=on_custom_model_trained)
     depth_est = DepthEstimator(device=device)
@@ -957,85 +1110,145 @@ def main():
         sys.exit(1)
     print("[Camera] Camera open and streaming at 1280x720!")
 
-    # Shared queues/flags for asynchronous workers
+    # Shared queues/flags for asynchronous workers & generation-stamped lag compensation
     async_lock = threading.Lock()
     latest_capture_frame: np.ndarray | None = None
     processed_dets_buffer: list[dict] = []
     processed_depth_map: np.ndarray | None = None
     processed_pose_data: dict = {"poses": [], "faces": []}
-    has_new_frame_for_ai = False
+    cum_flow_x = 0.0
+    cum_flow_y = 0.0
+    dets_snap_x = 0.0
+    dets_snap_y = 0.0
+    ai_gen_id = 0
+    capture_seq = 0
+    last_consumed_capture_seq = -1
 
     # ── Background AI Inference Worker Thread ────────────────────────────────
-    # Runs the heavier models (YOLO11m, Depth Anything V2, Pose, Liveness)
-    # without stalling the 30 FPS camera streamer!
+    # Runs time-sliced AI inference (YOLO11m FP16, staggered World/Depth/Pose)
+    # without ever stalling the 30 FPS Optical-Flow + Kalman tracker loop.
     def ai_inference_worker():
         nonlocal processed_dets_buffer, processed_depth_map, processed_pose_data
-        global yolo_ms_val, depth_ms_val, pose_ms_val
+        nonlocal ai_gen_id, dets_snap_x, dets_snap_y, last_consumed_capture_seq
+        global yolo_ms_val, depth_ms_val, pose_ms_val, ai_hz_val
         ai_frame_idx = 0
+        prev_ai_t = time.time()
 
         while running:
             work_frame = None
+            snap_x = 0.0
+            snap_y = 0.0
             with async_lock:
-                if latest_capture_frame is not None:
+                if latest_capture_frame is not None and capture_seq != last_consumed_capture_seq:
                     work_frame = latest_capture_frame.copy()
+                    last_consumed_capture_seq = capture_seq
+                    snap_x = cum_flow_x
+                    snap_y = cum_flow_y
 
             if work_frame is None:
-                time.sleep(0.01)
+                time.sleep(0.005)
                 continue
 
             h, w = work_frame.shape[:2]
             ai_frame_idx += 1
+            is_fluent = (speed_mode == "fluent")
 
-            # 1. Depth Estimation (every 2nd inference cycle)
+            # 1. Time-sliced Depth Estimation
             td0 = time.time()
-            if processed_depth_map is None or (ai_frame_idx % 2 == 0):
+            depth_period = 3 if is_fluent else 2
+            if processed_depth_map is None or (ai_frame_idx % depth_period == 1):
                 d_map = depth_est.estimate(work_frame)
                 with async_lock:
                     processed_depth_map = d_map
+                depth_ms_val = (time.time() - td0) * 1000.0
             else:
                 d_map = processed_depth_map
-            depth_ms_val = (time.time() - td0) * 1000.0
 
-            # 2. Pose & Facial Landmark Analysis
+            # 2. Time-sliced Pose & Facial Landmark Analysis
             tp0 = time.time()
-            pf = pose_expr.analyze(
-                work_frame,
-                run_pose=True,
-                run_face=(ai_frame_idx % 2 == 0),
-            )
-            with async_lock:
-                if pf.get("poses"):
-                    processed_pose_data["poses"] = pf["poses"]
-                if pf.get("faces"):
-                    processed_pose_data["faces"] = pf["faces"]
-            pose_ms_val = (time.time() - tp0) * 1000.0
+            run_pose_now = (ai_frame_idx % 2 == 1) if is_fluent else True
+            run_face_now = (ai_frame_idx % 4 == 1) if is_fluent else (ai_frame_idx % 2 == 1)
+            if run_pose_now or run_face_now:
+                pf = pose_expr.analyze(
+                    work_frame,
+                    run_pose=run_pose_now,
+                    run_face=run_face_now,
+                )
+                with async_lock:
+                    if run_pose_now:
+                        processed_pose_data["poses"] = pf.get("poses", [])
+                    if run_face_now:
+                        processed_pose_data["faces"] = pf.get("faces", [])
+                pose_ms_val = (time.time() - tp0) * 1000.0
 
-            # 3. Triple-Fused Detection
+            # 3. Triple-Fused Detection (COCO FP16 every cycle; YOLO-World staggered in fluent mode)
             ty0 = time.time()
+            run_world_now = (ai_frame_idx % 3 == 0) if is_fluent else True
             raw_dets = fusion_detector.detect(
-                work_frame, conf_threshold=conf_threshold, memory=memory, reid_gallery=reid_gallery
+                work_frame,
+                conf_threshold=conf_threshold,
+                memory=memory,
+                reid_gallery=reid_gallery,
+                run_world=run_world_now,
             )
             yolo_ms_val = (time.time() - ty0) * 1000.0
 
             # 4. Multi-Modal 3D Liveness & Anti-False-Positive Filter
-            # Evaluates depth relief, keypoint anatomy, reflection glare, and sitting posture
+            # Evaluates plane R^2 planarity (even tilted photos), depth relief, FG-BG step,
+            # keypoint anatomy, reflection glare, and sitting posture.
             filtered_dets = []
+            math_events = []
+            ts_str = time.strftime("%H:%M:%S")
             for d in raw_dets:
                 lbl = d["label"].lower().strip()
                 if lbl == "person":
+                    box_delta = flow_tracker.predict_box_delta(d["box"])
+                    f_mag = math.hypot(box_delta[0], box_delta[1]) if box_delta is not None else None
                     l_res = liveness_verifier.verify_person(
-                        d["box"], d_map, work_frame, processed_pose_data
+                        d["box"], d_map, work_frame, processed_pose_data, flow_mag=f_mag
                     )
                     d["is_live_human"] = l_res.is_live_human
                     d["pose_action"] = l_res.action_pose
                     d["liveness_score"] = l_res.liveness_score
+                    d["depth_relief"] = l_res.depth_relief
+                    d["planarity"] = l_res.planarity
+                    d["fg_bg_jump"] = l_res.fg_bg_jump
+                    d["liveness_reason"] = l_res.reason
                     if not l_res.is_live_human:
-                        # Reclassify hung shirts or 2D photos to prevent false "person" alerts!
+                        # Reclassify hung shirts, reflections, or 2D photos to prevent false "person" alerts!
                         d["label"] = l_res.reclassified_label
                         d["raw_label"] = l_res.category.lower()
-                    filtered_dets.append(d)
+                        math_events.append({
+                            "time": ts_str,
+                            "decision": "REJECT_SPOOF",
+                            "category": l_res.category,
+                            "label": d["label"],
+                            "conf": round(float(d["confidence"]), 2),
+                            "relief": round(l_res.depth_relief, 3),
+                            "r2": round(l_res.planarity, 2),
+                            "dz": round(l_res.fg_bg_jump, 2),
+                            "reason": l_res.reason,
+                        })
+                    elif ai_frame_idx % 4 == 0:
+                        math_events.append({
+                            "time": ts_str,
+                            "decision": "ACCEPT_LIVE",
+                            "category": l_res.category,
+                            "label": l_res.action_pose or "person",
+                            "conf": round(float(d["confidence"]), 2),
+                            "relief": round(l_res.depth_relief, 3),
+                            "r2": round(l_res.planarity, 2),
+                            "dz": round(l_res.fg_bg_jump, 2),
+                            "reason": l_res.reason,
+                        })
                 else:
-                    filtered_dets.append(d)
+                    d.setdefault("is_live_human", True)
+                    d.setdefault("liveness_score", 1.0)
+                    d.setdefault("depth_relief", 0.0)
+                    d.setdefault("planarity", 0.0)
+                    d.setdefault("fg_bg_jump", 0.0)
+                    d.setdefault("liveness_reason", "object")
+                filtered_dets.append(d)
 
             # 5. Continuous Calibrated Metric Depth
             for d in filtered_dets:
@@ -1044,19 +1257,34 @@ def main():
                 )
                 d.update(d_info)
 
+            now_ai_t = time.time()
+            dt_ai = max(1e-3, now_ai_t - prev_ai_t)
+            prev_ai_t = now_ai_t
+            inst_hz = 1.0 / dt_ai
+            ai_hz_val = inst_hz if ai_hz_val <= 0.1 else (0.75 * ai_hz_val + 0.25 * inst_hz)
+
             with async_lock:
                 processed_dets_buffer = filtered_dets
+                dets_snap_x = snap_x
+                dets_snap_y = snap_y
+                ai_gen_id += 1
 
-            # Small yield to prevent CPU/MPS throttling
-            time.sleep(0.005)
+            if math_events:
+                with state_lock:
+                    for ev in math_events:
+                        latest_math_logs.appendleft(ev)
+
+            # Small yield to prevent CPU/MPS starvation of the 30 FPS camera loop
+            time.sleep(0.002)
 
     ai_thread = threading.Thread(target=ai_inference_worker, daemon=True)
     ai_thread.start()
 
-    # ── Fast Camera Streaming & Tracking Loop (Solid 30+ FPS) ────────────────
+    # ── Fast Camera Streaming & Kalman/Flow Tracking Loop (Solid 30+ FPS) ────
     fps_count = 0
     fps_timer = time.time()
     frame_idx = 0
+    last_ai_gen = -1
 
     try:
         while running:
@@ -1069,22 +1297,57 @@ def main():
             h, w = frame.shape[:2]
             frame_idx += 1
 
-            # Push latest frame to AI worker
+            # 1. Ultra-fast Optical Flow Feature Tracking (2-3ms CPU)
+            tf0 = time.time()
+            active_boxes = [list(t["box"]) for t in latest_tracked]
+            flow_info = flow_tracker.update(frame, active_boxes=active_boxes)
+            flow_ms_val = (time.time() - tf0) * 1000.0
+
             with async_lock:
+                cum_flow_x += float(flow_info.get("cam_dx", 0.0))
+                cum_flow_y += float(flow_info.get("cam_dy", 0.0))
                 latest_capture_frame = frame
-                curr_dets = list(processed_dets_buffer)
+                capture_seq = frame_idx
+                cur_gen = ai_gen_id
+                is_new_ai = (cur_gen != last_ai_gen)
+                if is_new_ai:
+                    raw_batch = [dict(d, box=list(d["box"])) for d in processed_dets_buffer]
+                    lag_dx = cum_flow_x - dets_snap_x
+                    lag_dy = cum_flow_y - dets_snap_y
+                    last_ai_gen = cur_gen
+                else:
+                    raw_batch = []
+                    lag_dx = 0.0
+                    lag_dy = 0.0
                 curr_depth_map = processed_depth_map
                 curr_pose_data = dict(processed_pose_data)
 
-            # 1. Ultra-fast Optical Flow Feature Tracking (2-3ms CPU)
-            active_boxes = [d["box"] for d in curr_dets]
-            flow_info = flow_tracker.update(frame, active_boxes=active_boxes)
+            # Latency compensation: warp fresh AI detections forward across the time
+            # spent inside MPS inference using accumulated camera Optical Flow.
+            if is_new_ai and raw_batch and (abs(lag_dx) > 0.5 or abs(lag_dy) > 0.5):
+                if abs(lag_dx) < w * 0.25 and abs(lag_dy) < h * 0.25:
+                    idx_dx = int(round(lag_dx))
+                    idx_dy = int(round(lag_dy))
+                    for d in raw_batch:
+                        bx1, by1, bx2, by2 = d["box"]
+                        bw_b, bh_b = bx2 - bx1, by2 - by1
+                        nx1 = max(0, min(w - max(2, bw_b), bx1 + idx_dx))
+                        ny1 = max(0, min(h - max(2, bh_b), by1 + idx_dy))
+                        d["box"] = [nx1, ny1, min(w, nx1 + bw_b), min(h, ny1 + bh_b)]
 
-            # 2. Multi-Object Tracking & Danger Collision Engine
+            # 2. Multi-Object Kalman + Bayesian Tracking & Danger Collision Engine
+            # Only match/update detections on new AI batches; inter-frames propagate cleanly via Kalman+Flow!
             tracked, safety, departed = tracker.update(
-                curr_dets, w, h, bgr_frame=frame, flow_tracker=flow_tracker, reid_gallery=reid_gallery
+                raw_batch,
+                w,
+                h,
+                bgr_frame=frame,
+                flow_tracker=flow_tracker,
+                reid_gallery=reid_gallery,
+                is_new_ai_batch=is_new_ai,
             )
-            memory.record_tracked_frame(tracked, safety, departed)
+            if is_new_ai:
+                memory.record_tracked_frame(tracked, safety, departed)
 
             # 3. SLAM Odometry & Depth Raycasting
             if curr_depth_map is not None and (frame_idx % 3 == 0):
@@ -1117,16 +1380,23 @@ def main():
                 fps_count = 0
                 fps_timer = time.time()
 
-            hud = f"FPS:{fps_value:.1f} | Fusion:{yolo_ms_val:.0f}ms | Depth:{depth_ms_val:.0f}ms | 3D Liveness: ACTIVE | Obj:{len(tracked)}"
+            hud = (
+                f"FPS:{fps_value:.1f} | AI:{ai_hz_val:.1f}Hz | "
+                f"YOLO:{yolo_ms_val:.0f}ms | Flow:{flow_ms_val:.1f}ms | "
+                f"Mode:{speed_mode.upper()} | Obj:{len(tracked)}"
+            )
             (htw, hth), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.46, 1)
             cv2.rectangle(annotated, (8, h - hth - 16), (18 + htw, h - 6), (12, 16, 28), -1)
             cv2.putText(annotated, hud, (13, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (74, 222, 128), 1, cv2.LINE_AA)
+
+            encoded_jpg = encode_view_jpeg(annotated, depth_view, view_mode)
 
             with state_lock:
                 latest_raw_frame = frame
                 latest_rgb_frame = annotated
                 latest_depth_vis = depth_view
                 latest_depth_map = curr_depth_map
+                latest_jpeg_bytes = encoded_jpg
                 latest_tracked = tracked
                 latest_safety = safety
                 latest_flow_info = flow_info
