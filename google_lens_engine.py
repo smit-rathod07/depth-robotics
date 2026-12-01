@@ -512,6 +512,16 @@ class GoogleLensEngine:
             }
             top_query = wiki_aliases.get(raw_c, raw_c.split(" or ")[0])
 
+        # Fast Groq LLM synthesis enriches Google-Lens breakdown (~400-650ms) when GROQ_API_KEY is set
+        groq_info = self._ask_groq_synthesis(top_query, mem_matches, tax_matches, vlm_info)
+        if groq_info:
+            if vlm_info is None:
+                vlm_info = groq_info
+            else:
+                for k, v in groq_info.items():
+                    if v and (not vlm_info.get(k) or vlm_info.get(k) == "none"):
+                        vlm_info[k] = v
+
         wiki = self.fetch_wikipedia_info(top_query) if top_query else None
         return {
             "ok": True,
@@ -523,6 +533,61 @@ class GoogleLensEngine:
             "total_visual_vectors": len(self.proto_labels),
             "total_concepts": len(self.knowledge),
         }
+
+    @staticmethod
+    def _ask_groq_synthesis(
+        top_query: str | None,
+        mem_matches: list[dict],
+        tax_matches: list[dict],
+        vlm_info: dict | None,
+    ) -> dict | None:
+        api_key = os.environ.get("GROQ_API_KEY", "").strip()
+        if not api_key or not top_query:
+            return None
+        try:
+            clues = []
+            if mem_matches:
+                clues.append("Memory matches: " + ", ".join(f"{m['label']} ({m['similarity']:.2f})" for m in mem_matches[:2]))
+            if tax_matches:
+                clues.append("CLIP taxonomy: " + ", ".join(f"{t['concept']} ({t['prob']:.2f})" for t in tax_matches[:3]))
+            if vlm_info:
+                clues.append(f"Pixel VLM: {vlm_info.get('object_name', '')}, OCR={vlm_info.get('visible_text_ocr', 'none')}")
+
+            body = {
+                "model": "openai/gpt-oss-20b",
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Google Lens Vision Intelligence. Return strict compact JSON with keys: "
+                            "object_name, living_or_nonliving ('living' or 'non-living'), category, "
+                            "structure_and_material, summary (1 clear sentence explaining what it is & how it works)."
+                        ),
+                    },
+                    {"role": "user", "content": f"Primary target: {top_query}. Sensor clues: {' | '.join(clues)}"},
+                ],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.1,
+                "max_tokens": 180,
+            }
+            req = urllib.request.Request(
+                "https://api.groq.com/openai/v1/chat/completions",
+                data=json.dumps(body).encode(),
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": USER_AGENT,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=6) as r:
+                raw = json.loads(r.read().decode())
+            txt = raw["choices"][0]["message"]["content"]
+            parsed = json.loads(txt)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+        return None
 
     @staticmethod
     def _ask_qwen_lens(bgr_crop: np.ndarray) -> dict | None:
@@ -550,7 +615,7 @@ class GoogleLensEngine:
                     "format": "json",
                     "options": {"temperature": 0.1, "num_predict": 220},
                 },
-                timeout=14,
+                timeout=6,
             )
             if r.status_code == 200:
                 txt = (r.json().get("message") or {}).get("content", "")

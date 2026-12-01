@@ -239,13 +239,13 @@ class FusionDetector:
                 )[0]
 
             if prof == "universal":
-                # Rotate 1 secondary expert per cycle so MPS latency stays smooth!
+                # Rotate 1 secondary expert per cycle while keeping cached detections active
                 if self.oiv7_model is not None:
                     if self._cached_oiv7_res is None or slot == 0 or (self.speed_mode == "precision" and slot == 2):
                         self._cached_oiv7_res = self.oiv7_model.predict(
                             bgr_frame,
                             device=self.device,
-                            conf=max(0.26, conf_threshold),
+                            conf=max(0.20, conf_threshold - 0.04),
                             iou=0.45,
                             imgsz=384 if self.speed_mode == "fluent" else 448,
                             half=self.use_half,
@@ -275,7 +275,7 @@ class FusionDetector:
                         self._cached_yoloe_res = self.yoloe_model.predict(
                             bgr_frame,
                             device=self.device,
-                            conf=max(0.30, conf_threshold),
+                            conf=max(0.22, conf_threshold - 0.02),
                             iou=0.45,
                             imgsz=384 if self.speed_mode == "fluent" else 448,
                             verbose=False,
@@ -292,7 +292,8 @@ class FusionDetector:
                     half=self.use_half,
                     verbose=False,
                 )[0]
-            elif prof == "universal" and self.custom_model is not None:
+            elif prof == "universal" and self.custom_model is not None and len(getattr(self.custom_model, "names", {})) > 5:
+                # Only fuse custom model in universal mode once trained beyond the 5-class COCO overlap
                 if slot == 3 or self.speed_mode == "precision":
                     self._cached_custom_res = self.custom_model.predict(
                         bgr_frame,

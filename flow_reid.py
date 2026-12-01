@@ -51,13 +51,15 @@ class OpticalFlowTracker:
         small = cv2.resize(bgr_frame, (self.flow_w, fh), interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
-        if self.prev_gray is None or self.prev_pts is None or len(self.prev_pts) < 35:
+        if self.prev_gray is None or self.prev_gray.shape != gray.shape:
             fresh = cv2.goodFeaturesToTrack(gray, mask=None, **self.feature_params)
-            if self.prev_gray is None:
-                self.prev_gray = gray
-                self.prev_pts = fresh
-                self.flow_pairs = []
-                return {"points": 0, "camera_moving": False, "cam_dx": 0.0, "cam_dy": 0.0}
+            self.prev_gray = gray
+            self.prev_pts = fresh
+            self.flow_pairs = []
+            return {"points": 0, "camera_moving": False, "cam_dx": 0.0, "cam_dy": 0.0}
+
+        if self.prev_pts is None or len(self.prev_pts) < 35:
+            fresh = cv2.goodFeaturesToTrack(gray, mask=None, **self.feature_params)
             if fresh is not None:
                 self.prev_pts = fresh if self.prev_pts is None else np.vstack([self.prev_pts, fresh])[:140]
 

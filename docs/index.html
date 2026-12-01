@@ -6,6 +6,7 @@
     <title>Universal Computer Vision &amp; Google Lens</title>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
     <style>
         * { margin:0; padding:0; box-sizing:border-box; }
         body {
@@ -87,18 +88,18 @@
         .conf-val { font-size:12px; font-weight:700; color:#38bdf8; min-width:34px; }
 
         .input-row { display:flex; gap:6px; margin-top:7px; }
-        input[type=text], select {
+        input[type=text], input[type=password], select {
             background:#16192c; border:1px solid #292e50; color:#fff;
             padding:6px 9px; border-radius:6px; font-size:12px; outline:none;
         }
-        input[type=text]:focus { border-color:#38bdf8; }
-        button, .lbl-btn {
+        input[type=text]:focus, input[type=password]:focus { border-color:#38bdf8; }
+        button {
             background:#2563eb; color:#fff; border:none; padding:6px 12px;
             border-radius:6px; font-size:12px; font-weight:600; cursor:pointer;
-            display:inline-flex; align-items:center; gap:4px; text-decoration:none;
+            display:inline-flex; align-items:center; gap:4px;
         }
-        button:hover, .lbl-btn:hover { background:#1d4ed8; }
-        button.sec, .lbl-btn.sec { background:#1e243d; color:#cbd5e1; border:1px solid #30375a; }
+        button:hover { background:#1d4ed8; }
+        button.sec { background:#1e243d; color:#cbd5e1; border:1px solid #30375a; }
         button.sec:hover { background:#283152; color:#fff; }
         button.green { background:#16a34a; }
 
@@ -117,10 +118,6 @@
         }
         .liveness-live {
             background:rgba(34,197,94,0.15); color:#4ade80; border:1px solid rgba(34,197,94,0.35);
-            padding:2px 6px; border-radius:6px; font-size:10px; font-weight:700;
-        }
-        .liveness-filter {
-            background:rgba(245,158,11,0.15); color:#fbbf24; border:1px solid rgba(245,158,11,0.35);
             padding:2px 6px; border-radius:6px; font-size:10px; font-weight:700;
         }
     </style>
@@ -144,6 +141,7 @@
             <button class="tab-btn" id="tab-split" onclick="setViewMode('split')">Split</button>
             <button class="tab-btn active" id="tab-flow" onclick="toggleFlow()">🌊 Flow</button>
             <button class="tab-btn active" id="tab-speed" onclick="toggleKalman()">⚡ Kalman 30Hz</button>
+            <button class="tab-btn active" id="tab-mnet" onclick="toggleMobileNet1K()" title="MobileNet-1000 fine-grained classifier">🧠 1000-Class Lens</button>
             <button class="tab-btn" id="tab-cam" onclick="startLiveWebcam()">📷 Webcam</button>
             <button class="tab-btn active" id="tab-demo" onclick="detectSamplePhoto()">🖼️ Demo</button>
             <label class="tab-btn" style="cursor:pointer;">📤 Upload<input type="file" accept="image/*" style="display:none;" onchange="handleUpload(event)"></label>
@@ -152,24 +150,24 @@
         <div class="stats">
             <div class="stat"><span class="dot" id="live-dot"></span> <span id="fps-d">30.0 FPS</span></div>
             <div class="stat"><span id="ms-d">AI --ms | Browser GPU</span></div>
-            <div class="stat"><a class="badge b-blue" href="https://github.com/smit-rathod07/depth-robotics" target="_blank" style="text-decoration:none;">GitHub Repo ↗</a></div>
+            <button class="tab-btn" id="groq-btn" onclick="configureGroqKey()" title="Optional: add Groq key (stored only in your browser)">🔑 Groq AI</button>
+            <a class="badge b-blue" href="https://github.com/smit-rathod07/depth-robotics" target="_blank" style="text-decoration:none;">GitHub ↗</a>
         </div>
     </div>
 
     <div class="safety-bar safety-SAFE" id="safety-bar">
-        <span id="safety-text">MONITORING — Universal Browser Vision &amp; Google Lens Active</span>
+        <span id="safety-text">MONITORING — Dual Neural Models (COCO-SSD MobileNetV2 + MobileNet-1000 + Google Lens)</span>
         <span class="steer-pill" id="steer-pill">CLEAR VIEW</span>
     </div>
 
     <div class="main-container">
-        <!-- Main Display View Area -->
         <div class="display-panel">
             <!-- 1. Vision Pro Canvas -->
             <div id="vision-container" style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;position:relative;">
                 <video id="wb-video" autoplay playsinline muted style="display:none;"></video>
                 <canvas id="vcanvas" width="960" height="580" title="Click any object box to inspect with Google Lens"></canvas>
-                <button onclick="openLensForQuery(null)" style="position:absolute;top:14px;right:18px;background:rgba(14,165,233,0.9);border:1px solid #38bdf8;font-size:11px;padding:5px 10px;">🔍 Lens Scan Scene</button>
-                <div id="stream-status" style="position:absolute;bottom:18px;right:20px;background:rgba(15,23,42,0.92);color:#94a3b8;padding:6px 14px;border-radius:999px;font-size:11px;border:1px solid #334155;">Initializing TensorFlow.js GPU Vision…</div>
+                <button onclick="openLensForQuery(null)" style="position:absolute;top:14px;right:18px;background:rgba(14,165,233,0.92);border:1px solid #38bdf8;font-size:11px;padding:6px 11px;">🔍 Lens Scan Scene</button>
+                <div id="stream-status" style="position:absolute;bottom:18px;right:20px;background:rgba(15,23,42,0.92);color:#94a3b8;padding:6px 14px;border-radius:999px;font-size:11px;border:1px solid #334155;">Loading MobileNetV2 + 1000-Class Models…</div>
             </div>
 
             <!-- 2. Google Lens Panel -->
@@ -177,18 +175,19 @@
                 <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
                     <div>
                         <h3 style="font-size:14px;color:#38bdf8;">🔍 Google Lens Knowledge &amp; Visual Explorer</h3>
-                        <div style="font-size:11px;color:#94a3b8;">Inspects detected objects, searches live Wikipedia &amp; Wikimedia Commons images, and classifies Living vs Non-Living</div>
+                        <div style="font-size:11px;color:#94a3b8;">Fuses COCO-SSD + MobileNet-1000 crop recognition + Groq AI synthesis + Live Wikipedia &amp; Wikimedia Commons</div>
                     </div>
-                    <div style="display:flex;gap:8px;">
-                        <input type="text" id="wiki-q" value="Cat" placeholder="Search any object (e.g. Arduino, Monstera, Wristwatch)…" style="width:240px;">
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <input type="text" id="wiki-q" value="Laptop" placeholder="Inspect or search any object…" style="width:220px;">
                         <button onclick="lookupWikiAndImages()">🔍 Scan / Learn</button>
+                        <button class="sec" onclick="configureGroqKey()" id="lens-groq-btn">🔑 Connect Groq Key</button>
                     </div>
                 </div>
 
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
                     <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:14px;">
-                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">🌐 Wikipedia Knowledge &amp; Classification</h4>
-                        <div id="wiki-out" style="font-size:12px;color:#cbd5e1;line-height:1.55;">Click any detected bounding box or search above to fetch live encyclopedia knowledge.</div>
+                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">🌐 Google Lens Identification &amp; Wikipedia</h4>
+                        <div id="wiki-out" style="font-size:12px;color:#cbd5e1;line-height:1.55;">Click any detected box in Vision Pro or search above.</div>
                     </div>
                     <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:14px;">
                         <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">🖼️ Live Wikimedia Visual References</h4>
@@ -199,9 +198,8 @@
                 </div>
 
                 <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:14px;">
-                    <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">💻 Full Local GPU Stack (`YOLO11m` + `OpenImages-600` + `YOLOE-4585` + `Depth Anything V2` + `CLIP 512D` + `Qwen3-VL OCR`)</h4>
-                    <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">Run the full PyTorch MPS/CUDA backend on your machine with webcam + local VLM OCR:</div>
-                    <code style="display:block;background:#070913;padding:8px 12px;border-radius:6px;color:#4ade80;font-size:11px;">git clone https://github.com/smit-rathod07/depth-robotics.git &amp;&amp; cd depth-robotics &amp;&amp; pip install -r requirements.txt &amp;&amp; python3 app.py</code>
+                    <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">🤖 Groq Structured Intelligence (Materials, Structure &amp; Uses)</h4>
+                    <div id="groq-lens-out" style="font-size:12px;color:#94a3b8;">Click <strong>🔑 Connect Groq Key</strong> to enable ultra-fast Groq structured Lens reasoning on every object scan (key stays strictly in your browser).</div>
                 </div>
             </div>
 
@@ -210,8 +208,8 @@
                 <div style="flex:1.25;display:flex;flex-direction:column;gap:10px;min-width:0;">
                     <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
                         <div>
-                            <h3 style="font-size:13px;color:#38bdf8;">🎓 Human-in-the-Loop Correction Studio (Never Train on Raw Errors)</h3>
-                            <div style="font-size:10px;color:#94a3b8;">Grab active frame → Drag boxes manually or fix wrong classes → Export YOLO labels</div>
+                            <h3 style="font-size:13px;color:#38bdf8;">🎓 Human-in-the-Loop Correction Studio</h3>
+                            <div style="font-size:10px;color:#94a3b8;">Grab active frame → Draw or correct boxes manually → Export clean YOLO .txt labels</div>
                         </div>
                         <button onclick="grabFrameToAnnotate()">📸 Grab Active Frame</button>
                     </div>
@@ -249,12 +247,12 @@
                 </div>
                 <div style="flex:0.85;display:flex;flex-direction:column;gap:10px;min-width:250px;">
                     <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;">
-                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">📊 Unseen Test Generalization (Real PyTorch Run)</h4>
+                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">📊 Unseen Test Generalization (PyTorch Run)</h4>
                         <img src="./assets/benchmark_comparison.png" style="width:100%;border-radius:8px;border:1px solid #222b46;">
                     </div>
                     <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;flex:1;overflow-y:auto;">
                         <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">📝 Correction Log (Image | Mistake | Correction)</h4>
-                        <div id="tc-log-list" style="display:flex;flex-direction:column;gap:4px;font-size:10px;color:#94a3b8;">No manual corrections logged yet in this browser session.</div>
+                        <div id="tc-log-list" style="display:flex;flex-direction:column;gap:4px;font-size:10px;color:#94a3b8;">No manual corrections logged yet.</div>
                     </div>
                 </div>
             </div>
@@ -264,10 +262,10 @@
                 <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px 16px;">
                     <h3 style="font-size:14px;color:#38bdf8;margin-bottom:6px;">🧮 Real-Time Detection Math &amp; Kinematics</h3>
                     <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">
-                        Live 8D Kalman Filter <code>[cx, cy, w, h, vx, vy, vw, vh]</code> · Log-Odds Bayesian Belief · Plane-Fit Spoof Rejection <code>R² ≥ 0.90</code>
+                        Dual Neural Models (COCO-SSD MobileNetV2 + MobileNet-1000) · 8D Kalman Filter · Log-Odds Bayesian Belief
                     </div>
                     <table style="width:100%;border-collapse:collapse;font-size:11px;text-align:left;">
-                        <thead><tr style="color:#64748b;border-bottom:1px solid #222b46;"><th style="padding:5px;">Track</th><th>Raw → Belief</th><th>Kalman Velocity</th><th>Category</th><th>Status</th></tr></thead>
+                        <thead><tr style="color:#64748b;border-bottom:1px solid #222b46;"><th style="padding:5px;">Track</th><th>Raw → Belief</th><th>Kalman Velocity</th><th>Fine-Grained 1K Label</th><th>Living Status</th></tr></thead>
                         <tbody id="math-tbody"><tr><td colspan="5" style="padding:6px;color:#64748b;">Waiting for detections…</td></tr></tbody>
                     </table>
                 </div>
@@ -285,18 +283,18 @@
             </div>
         </div>
 
-        <!-- Sidebar Controls & Telemetry (Matches localhost:5050) -->
+        <!-- Sidebar Controls & Telemetry -->
         <div class="sidebar">
             <div class="section">
-                <h2>⚙️ Detection &amp; Living Filter <span class="badge b-green" style="margin-left:auto;">KALMAN+LENS ON</span></h2>
+                <h2>⚙️ Detection &amp; Living Filter <span class="badge b-green" style="margin-left:auto;">DUAL MODEL ON</span></h2>
                 <div class="row">
                     <span style="font-size:11px;color:#94a3b8;">Confidence:</span>
-                    <input type="range" id="cslider" min="15" max="85" value="35" step="5">
-                    <span class="conf-val" id="cval">35%</span>
+                    <input type="range" id="cslider" min="15" max="85" value="22" step="5">
+                    <span class="conf-val" id="cval">22%</span>
                     <button class="sec" onclick="saveSnap()">📸 Snap</button>
                 </div>
                 <div class="input-row">
-                    <input type="text" id="new-class" placeholder="Search or add object (e.g. spectacles, Arduino)…">
+                    <input type="text" id="new-class" placeholder="Inspect object (e.g. spectacles, Arduino, mug)…">
                     <button onclick="addCustomFocus()">+ Tune</button>
                 </div>
             </div>
@@ -304,7 +302,7 @@
             <div class="section">
                 <h2>🎯 Live Detections &amp; Status <span class="badge b-blue" id="obj-count" style="margin-left:auto;">0 live</span></h2>
                 <ul class="det-list" id="det-list">
-                    <li style="color:#64748b;font-size:11px;padding:8px;">Loading neural detector…</li>
+                    <li style="color:#64748b;font-size:11px;padding:8px;">Loading MobileNetV2 + 1000-Class Lens…</li>
                 </ul>
             </div>
 
@@ -318,22 +316,37 @@
     </div>
 
 <script>
-const LIVING_SET = new Set(['person', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe', 'potted plant']);
-let currentTab = 'vision';
-let viewMode = 'rgb';
-let showFlow = true;
-let useKalman = true;
-let confThresh = 0.35;
-let cocoModel = null;
-let wbStream = null;
-let isWebcam = false;
-let activeSourceEl = null;
-let kfTracks = {}; // id -> {x,y,w,h,vx,vy,belief,hits,label}
-let nextTrackId = 1;
-let spatialMemory = JSON.parse(localStorage.getItem('cv_spatial_mem_v1') || '{}');
-let tcClasses = ['keyboard', 'mouse', 'bottle', 'laptop', 'cell phone', 'cat', 'person', 'book'];
+const LIVING_HINTS = new Set(['person', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe', 'potted plant', 'tabby', 'retriever', 'terrier', 'spaniel', 'poodle', 'macaw', 'daisy', 'rose', 'flower', 'plant']);
+let currentTab = 'vision', viewMode = 'rgb', showFlow = true, useKalman = true, useMnet1K = true;
+let confThresh = 0.22;
+let cocoModel = null, mobilenetModel = null;
+let wbStream = null, isWebcam = false, activeSourceEl = null;
+let kfTracks = {}, nextTrackId = 1;
+let spatialMemory = JSON.parse(localStorage.getItem('cv_spatial_mem_v2') || '{}');
+let groqKey = localStorage.getItem('cv_groq_key') || '';
+let tcClasses = ['keyboard', 'mouse', 'bottle', 'laptop', 'cell phone', 'monitor', 'book', 'person', 'cat'];
 let tcColors = ['#38bdf8', '#f59e0b', '#4ade80', '#c084fc', '#f43f5e', '#2dd4bf'];
 let tcBoxes = [], tcSnapImg = null, tcImgW = 640, tcImgH = 420, tcLogs = [];
+let offCanvas = document.createElement('canvas');
+let offCtx = offCanvas.getContext('2d');
+let webcamTick = 0, lastCenter1K = null;
+
+function syncGroqBtn() {
+    const b1 = document.getElementById('groq-btn');
+    const b2 = document.getElementById('lens-groq-btn');
+    if (b1) { b1.textContent = groqKey ? '⚡ Groq Active' : '🔑 Groq AI'; b1.className = 'tab-btn' + (groqKey ? ' active' : ''); }
+    if (b2) { b2.textContent = groqKey ? '⚡ Groq Connected' : '🔑 Connect Groq Key'; }
+}
+
+function configureGroqKey() {
+    const val = prompt('Enter your Groq API key (stored ONLY locally in your browser localStorage, never uploaded):', groqKey);
+    if (val !== null) {
+        groqKey = val.trim();
+        if (groqKey) localStorage.setItem('cv_groq_key', groqKey);
+        else localStorage.removeItem('cv_groq_key');
+        syncGroqBtn();
+    }
+}
 
 function switchMainTab(tab) {
     currentTab = tab;
@@ -351,24 +364,12 @@ function switchMainTab(tab) {
 
 function setViewMode(m) {
     viewMode = m;
-    ['rgb', 'depth', 'split'].forEach(t => {
-        document.getElementById('tab-' + t).className = 'tab-btn' + (t === m ? ' active' : '');
-    });
+    ['rgb', 'depth', 'split'].forEach(t => { document.getElementById('tab-' + t).className = 'tab-btn' + (t === m ? ' active' : ''); });
     if (!isWebcam && activeSourceEl) runStaticDetect(activeSourceEl);
 }
-
-function toggleFlow() {
-    showFlow = !showFlow;
-    document.getElementById('tab-flow').className = 'tab-btn' + (showFlow ? ' active' : '');
-    if (!isWebcam && activeSourceEl) runStaticDetect(activeSourceEl);
-}
-
-function toggleKalman() {
-    useKalman = !useKalman;
-    const b = document.getElementById('tab-speed');
-    b.className = 'tab-btn' + (useKalman ? ' active' : '');
-    b.textContent = useKalman ? '⚡ Kalman 30Hz' : 'Raw AI Boxes';
-}
+function toggleFlow() { showFlow = !showFlow; document.getElementById('tab-flow').className = 'tab-btn' + (showFlow ? ' active' : ''); if (!isWebcam && activeSourceEl) runStaticDetect(activeSourceEl); }
+function toggleKalman() { useKalman = !useKalman; const b = document.getElementById('tab-speed'); b.className = 'tab-btn' + (useKalman ? ' active' : ''); b.textContent = useKalman ? '⚡ Kalman 30Hz' : 'Raw AI Boxes'; }
+function toggleMobileNet1K() { useMnet1K = !useMnet1K; document.getElementById('tab-mnet').className = 'tab-btn' + (useMnet1K ? ' active' : ''); if (!isWebcam && activeSourceEl) runStaticDetect(activeSourceEl); }
 
 document.getElementById('cslider').addEventListener('input', function() {
     confThresh = parseInt(this.value) / 100.0;
@@ -376,21 +377,46 @@ document.getElementById('cslider').addEventListener('input', function() {
     if (!isWebcam && activeSourceEl) runStaticDetect(activeSourceEl);
 });
 
-async function ensureModel() {
-    if (cocoModel) return cocoModel;
-    document.getElementById('stream-status').textContent = 'Loading TensorFlow.js neural model…';
-    cocoModel = await cocoSsd.load({base: 'lite_mobilenet_v2'});
-    return cocoModel;
+async function ensureModels() {
+    const st = document.getElementById('stream-status');
+    if (!cocoModel) {
+        st.style.display = 'block';
+        st.textContent = 'Loading High-Accuracy COCO-SSD MobileNetV2…';
+        cocoModel = await cocoSsd.load({base: 'mobilenet_v2'});
+    }
+    if (useMnet1K && !mobilenetModel && window.mobilenet) {
+        st.textContent = 'Loading 1,000-Class MobileNet Lens…';
+        mobilenetModel = await mobilenet.load({version: 2, alpha: 1.0});
+    }
+    return {cocoModel, mobilenetModel};
+}
+
+function isLivingLabel(lbl) {
+    const low = String(lbl || '').toLowerCase();
+    for (const h of LIVING_HINTS) { if (low.includes(h)) return true; }
+    return false;
+}
+
+async function classifyCrop1K(sourceEl, sxBox, syBox, swBox, shBox) {
+    if (!useMnet1K || !mobilenetModel) return null;
+    try {
+        offCanvas.width = 224; offCanvas.height = 224;
+        offCtx.drawImage(sourceEl, sxBox, syBox, Math.max(12, swBox), Math.max(12, shBox), 0, 0, 224, 224);
+        const cls = await mobilenetModel.classify(offCanvas, 1);
+        if (cls && cls[0] && cls[0].probability >= 0.18) {
+            return {label: cls[0].className.split(',')[0].trim(), prob: cls[0].probability};
+        }
+    } catch (e) {}
+    return null;
 }
 
 function updateKalmanTracks(rawPreds, sx, sy) {
-    const updated = [];
-    const usedIds = new Set();
+    const updated = [], usedIds = new Set();
     for (const p of rawPreds) {
         const [bx, by, bw, bh] = p.bbox;
         const x = bx * sx, y = by * sy, w = bw * sx, h = bh * sy;
         const cx = x + w * 0.5, cy = y + h * 0.5;
-        let bestId = null, bestDist = 90;
+        let bestId = null, bestDist = 95;
         for (const [id, tr] of Object.entries(kfTracks)) {
             if (usedIds.has(id) || tr.label !== p.class) continue;
             const dist = Math.hypot(cx - (tr.x + tr.w * 0.5), cy - (tr.y + tr.h * 0.5));
@@ -401,24 +427,21 @@ function updateKalmanTracks(rawPreds, sx, sy) {
             usedIds.add(bestId);
             tr.vx = 0.65 * tr.vx + 0.35 * (x - tr.x);
             tr.vy = 0.65 * tr.vy + 0.35 * (y - tr.y);
-            tr.x = 0.38 * tr.x + 0.62 * x;
-            tr.y = 0.38 * tr.y + 0.62 * y;
-            tr.w = 0.40 * tr.w + 0.60 * w;
-            tr.h = 0.40 * tr.h + 0.60 * h;
+            tr.x = 0.35 * tr.x + 0.65 * x; tr.y = 0.35 * tr.y + 0.65 * y;
+            tr.w = 0.40 * tr.w + 0.60 * w; tr.h = 0.40 * tr.h + 0.60 * h;
             tr.score = p.score;
-            tr.belief = Math.min(0.99, 0.45 * tr.belief + 0.55 * Math.min(0.98, p.score + 0.08));
+            tr.fine = p.fine || tr.fine || '';
+            tr.belief = Math.min(0.99, 0.40 * tr.belief + 0.60 * Math.min(0.98, p.score + 0.08));
             updated.push(tr);
         } else {
             const id = String(bestId || nextTrackId++);
             usedIds.add(id);
-            const tr = {id, label: p.class, x, y, w, h, vx: 0, vy: 0, score: p.score, belief: p.score};
+            const tr = {id, label: p.class, fine: p.fine || '', x, y, w, h, vx: 0, vy: 0, score: p.score, belief: p.score};
             kfTracks[id] = tr;
             updated.push(tr);
         }
     }
-    for (const id of Object.keys(kfTracks)) {
-        if (!usedIds.has(id)) delete kfTracks[id];
-    }
+    for (const id of Object.keys(kfTracks)) { if (!usedIds.has(id)) delete kfTracks[id]; }
     return updated;
 }
 
@@ -446,63 +469,67 @@ function renderFrameAndOverlay(sourceEl, preds, latencyMs, fpsVal) {
 
     const tracks = updateKalmanTracks(preds, sx, sy);
 
+    // Draw corner feature shimmer when Flow is enabled
+    if (showFlow) {
+        const snap = ctx.getImageData(0, 0, cvs.width, cvs.height).data;
+        ctx.fillStyle = '#50ffa0';
+        for (let py = 24; py < cvs.height - 20; py += 28) {
+            for (let px = 24; px < cvs.width - 20; px += 28) {
+                const i = (py * cvs.width + px) * 4;
+                const ir = (py * cvs.width + (px + 4)) * 4;
+                const id = ((py + 4) * cvs.width + px) * 4;
+                const gx = Math.abs(snap[ir] - snap[i]);
+                const gy = Math.abs(snap[id] - snap[i]);
+                if (gx + gy > 45) {
+                    ctx.beginPath(); ctx.arc(px, py, 2.2, 0, Math.PI * 2); ctx.fill();
+                }
+            }
+        }
+    }
+
     tracks.forEach(tr => {
-        const isLiv = LIVING_SET.has(tr.label.toLowerCase());
+        const displayName = tr.fine ? `${tr.label} (${tr.fine})` : tr.label;
+        const isLiv = isLivingLabel(displayName);
         const col = isLiv ? '#4ade80' : '#38bdf8';
         const drawX = viewMode === 'split' ? tr.x * 0.5 : tr.x;
         const drawW = viewMode === 'split' ? tr.w * 0.5 : tr.w;
 
         ctx.strokeStyle = col;
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2.4;
         ctx.strokeRect(drawX, tr.y, drawW, tr.h);
 
-        if (showFlow) {
-            ctx.fillStyle = '#50ffa0';
-            for (let gx = 0.25; gx <= 0.75; gx += 0.25) {
-                for (let gy = 0.25; gy <= 0.75; gy += 0.25) {
-                    ctx.beginPath();
-                    ctx.arc(drawX + drawW * gx, tr.y + tr.h * gy, 2.5, 0, Math.PI * 2);
-                    ctx.fill();
-                }
-            }
-        }
-
         const txt = `${tr.label} #${tr.id} · ${Math.round(tr.belief * 100)}% [${isLiv ? 'LIVING' : 'NON-LIVING'}]`;
-        ctx.font = 'bold 12px -apple-system, sans-serif';
+        ctx.font = 'bold 11.5px -apple-system, sans-serif';
         const tw = ctx.measureText(txt).width + 10;
         ctx.fillStyle = col;
-        ctx.fillRect(drawX, Math.max(0, tr.y - 20), tw, 20);
+        ctx.fillRect(drawX, Math.max(0, tr.y - 19), tw, 19);
         ctx.fillStyle = '#070913';
-        ctx.fillText(txt, drawX + 5, Math.max(14, tr.y - 6));
+        ctx.fillText(txt, drawX + 5, Math.max(13, tr.y - 5));
 
         spatialMemory[tr.label] = {
-            name: tr.label,
+            name: displayName,
             status: isLiv ? 'LIVING' : 'NON-LIVING',
             conf: Math.round(tr.belief * 100) + '%',
             ts: new Date().toLocaleTimeString(),
         };
     });
-    localStorage.setItem('cv_spatial_mem_v1', JSON.stringify(spatialMemory));
+    localStorage.setItem('cv_spatial_mem_v2', JSON.stringify(spatialMemory));
 
-    // Telemetry & Sidebar Updates
     document.getElementById('fps-d').textContent = fpsVal.toFixed(1) + ' FPS';
-    document.getElementById('ms-d').textContent = 'AI ' + latencyMs.toFixed(0) + 'ms | Browser GPU';
+    document.getElementById('ms-d').textContent = 'AI ' + latencyMs.toFixed(0) + 'ms | Dual Browser AI';
     document.getElementById('obj-count').textContent = tracks.length + ' live';
     document.getElementById('stream-status').style.display = 'none';
 
     const dl = document.getElementById('det-list');
-    if (!tracks.length) {
-        dl.innerHTML = '<li style="color:#64748b;font-size:11px;padding:8px;">No objects above confidence threshold…</li>';
-    } else {
-        dl.innerHTML = tracks.map(tr => {
-            const isLiv = LIVING_SET.has(tr.label.toLowerCase());
-            const badge = isLiv ? '<span class="liveness-live">LIVING</span>' : '<span class="metric-pill">NON-LIVING</span>';
-            return '<li class="det-card" style="cursor:pointer;" onclick="openLensForQuery(\'' + tr.label + '\')">' +
-                '<div class="det-top"><span class="det-label">' + tr.label + ' <span style="color:#64748b;">#' + tr.id + '</span></span>' + badge +
-                '<span style="margin-left:auto;font-weight:700;color:#38bdf8;">B:' + Math.round(tr.belief * 100) + '%</span></div>' +
-                '<div class="det-meta"><span>Click to inspect with Google Lens</span></div></li>';
-        }).join('');
-    }
+    dl.innerHTML = tracks.length ? tracks.map(tr => {
+        const isLiv = isLivingLabel(tr.fine || tr.label);
+        const badge = isLiv ? '<span class="liveness-live">LIVING</span>' : '<span class="metric-pill">NON-LIVING</span>';
+        const fineTag = tr.fine ? '<span class="badge b-purple">' + tr.fine + '</span>' : '';
+        return '<li class="det-card" style="cursor:pointer;" onclick="openLensForQuery(\'' + (tr.fine || tr.label).replace(/'/g, '') + '\')">' +
+            '<div class="det-top"><span class="det-label">' + tr.label + ' <span style="color:#64748b;">#' + tr.id + '</span></span>' + badge + fineTag +
+            '<span style="margin-left:auto;font-weight:700;color:#38bdf8;">B:' + Math.round(tr.belief * 100) + '%</span></div>' +
+            '<div class="det-meta"><span>Click to inspect with Google Lens</span></div></li>';
+    }).join('') : '<li style="color:#64748b;font-size:11px;padding:8px;">Hold any object closer or lower Confidence slider…</li>';
 
     const memEntries = Object.values(spatialMemory);
     document.getElementById('mem-count').textContent = memEntries.length + ' remembered';
@@ -516,15 +543,27 @@ function renderFrameAndOverlay(sourceEl, preds, latencyMs, fpsVal) {
         '<tr style="border-bottom:1px solid #1a2138;"><td style="padding:5px;color:#f1f5f9;">#' + tr.id + ' ' + tr.label + '</td>' +
         '<td style="color:#38bdf8;">' + Math.round(tr.score * 100) + '% → <b>' + Math.round(tr.belief * 100) + '%</b></td>' +
         '<td style="color:#cbd5e1;">(' + tr.vx.toFixed(1) + ', ' + tr.vy.toFixed(1) + ') px/f</td>' +
-        '<td style="color:#4ade80;">' + (LIVING_SET.has(tr.label) ? 'LIVING' : 'NON-LIVING') + '</td>' +
-        '<td style="color:#94a3b8;">Kalman+Flow Active</td></tr>'
+        '<td style="color:#c084fc;">' + (tr.fine || '—') + '</td>' +
+        '<td style="color:#4ade80;">' + (isLivingLabel(tr.fine || tr.label) ? 'LIVING' : 'NON-LIVING') + '</td></tr>'
     ).join('') : '<tr><td colspan="5" style="padding:6px;color:#64748b;">No active tracks…</td></tr>';
 }
 
 async function runStaticDetect(img) {
-    const model = await ensureModel();
+    await ensureModels();
     const t0 = performance.now();
-    const preds = await model.detect(img, 12, confThresh);
+    const preds = await cocoModel.detect(img, 20, confThresh);
+    const sw = img.naturalWidth || img.width || 640, sh = img.naturalHeight || img.height || 420;
+    if (useMnet1K && mobilenetModel) {
+        for (const p of preds.slice(0, 6)) {
+            const c1k = await classifyCrop1K(img, p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3]);
+            if (c1k) p.fine = c1k.label;
+        }
+        // Fallback center-lens box if COCO-SSD found 0 objects (e.g. non-COCO objects like Arduino, watch, pen)
+        if (!preds.length) {
+            const cCenter = await classifyCrop1K(img, sw * 0.15, sh * 0.12, sw * 0.70, sh * 0.76);
+            if (cCenter) preds.push({class: cCenter.label, score: cCenter.prob, bbox: [sw * 0.18, sh * 0.14, sw * 0.64, sh * 0.72]});
+        }
+    }
     renderFrameAndOverlay(img, preds, performance.now() - t0, 30.0);
 }
 
@@ -553,9 +592,9 @@ function handleUpload(e) {
 async function startLiveWebcam() {
     stopWebcam();
     try {
-        const model = await ensureModel();
+        await ensureModels();
         const video = document.getElementById('wb-video');
-        wbStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}, audio: false});
+        wbStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1280}, height: {ideal: 720}}, audio: false});
         video.srcObject = wbStream;
         await video.play();
         isWebcam = true;
@@ -566,8 +605,19 @@ async function startLiveWebcam() {
         async function loop() {
             if (!isWebcam) return;
             if (video.readyState >= 2) {
+                webcamTick++;
                 const t0 = performance.now();
-                const preds = await model.detect(video, 10, confThresh);
+                const preds = await cocoModel.detect(video, 16, confThresh);
+                if (useMnet1K && mobilenetModel && (webcamTick % 4 === 1)) {
+                    const vw = video.videoWidth, vh = video.videoHeight;
+                    lastCenter1K = await classifyCrop1K(video, vw * 0.20, vh * 0.15, vw * 0.60, vh * 0.70);
+                }
+                if (!preds.length && lastCenter1K && useMnet1K) {
+                    const vw = video.videoWidth, vh = video.videoHeight;
+                    preds.push({class: lastCenter1K.label, score: lastCenter1K.prob, bbox: [vw * 0.22, vh * 0.16, vw * 0.56, vh * 0.68]});
+                } else if (preds.length && lastCenter1K) {
+                    preds[0].fine = lastCenter1K.label;
+                }
                 const now = performance.now();
                 const fps = 1000.0 / Math.max(16, now - lastT);
                 lastT = now;
@@ -578,15 +628,12 @@ async function startLiveWebcam() {
         loop();
     } catch (err) {
         document.getElementById('stream-status').style.display = 'block';
-        document.getElementById('stream-status').textContent = 'Webcam blocked/unavailable — using Demo Photo.';
+        document.getElementById('stream-status').textContent = 'Webcam unavailable — using Multi-Object Demo Photo.';
         detectSamplePhoto();
     }
 }
 
-function stopWebcam() {
-    isWebcam = false;
-    if (wbStream) { wbStream.getTracks().forEach(t => t.stop()); wbStream = null; }
-}
+function stopWebcam() { isWebcam = false; if (wbStream) { wbStream.getTracks().forEach(t => t.stop()); wbStream = null; } }
 
 document.getElementById('vcanvas').addEventListener('click', e => {
     const c = document.getElementById('vcanvas');
@@ -595,7 +642,7 @@ document.getElementById('vcanvas').addEventListener('click', e => {
     const py = (e.clientY - r.top) * (c.height / Math.max(1, r.height));
     for (const tr of Object.values(kfTracks)) {
         if (px >= tr.x && px <= tr.x + tr.w && py >= tr.y && py <= tr.y + tr.h) {
-            openLensForQuery(tr.label);
+            openLensForQuery(tr.fine || tr.label);
             return;
         }
     }
@@ -603,7 +650,8 @@ document.getElementById('vcanvas').addEventListener('click', e => {
 });
 
 function openLensForQuery(q) {
-    const first = q || (Object.values(kfTracks)[0] && Object.values(kfTracks)[0].label) || document.getElementById('wiki-q').value || 'Cat';
+    const firstTr = Object.values(kfTracks)[0];
+    const first = q || (firstTr && (firstTr.fine || firstTr.label)) || document.getElementById('wiki-q').value || 'Laptop';
     document.getElementById('wiki-q').value = first;
     switchMainTab('lens');
     lookupWikiAndImages();
@@ -614,14 +662,15 @@ async function lookupWikiAndImages() {
     if (!q) return;
     const out = document.getElementById('wiki-out');
     const imgsDiv = document.getElementById('wiki-imgs');
-    out.innerHTML = '<span style="color:#38bdf8;">Fetching Wikipedia &amp; Wikimedia Commons for "' + q + '"…</span>';
+    const groqDiv = document.getElementById('groq-lens-out');
+    out.innerHTML = '<span style="color:#38bdf8;">Searching Wikipedia + Wikimedia Commons for "' + q + '"…</span>';
     try {
         const s = await fetch('https://en.wikipedia.org/w/api.php?action=opensearch&limit=1&origin=*&format=json&search=' + encodeURIComponent(q));
         const arr = await s.json();
         const title = (arr[1] && arr[1][0]) ? arr[1][0] : q;
         const r = await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title.replace(/ /g, '_')));
         const d = await r.json();
-        const isLiv = LIVING_SET.has(q.toLowerCase()) || /species|animal|mammal|plant|dog|cat|bird|tree/i.test((d.description || '') + ' ' + (d.extract || ''));
+        const isLiv = isLivingLabel(q) || /species|animal|mammal|plant|dog|cat|bird|tree/i.test((d.description || '') + ' ' + (d.extract || ''));
         out.innerHTML = '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;"><b style="font-size:15px;color:#f1f5f9;">' + (d.title || title) + '</b>' +
             (isLiv ? '<span class="liveness-live">LIVING</span>' : '<span class="metric-pill">NON-LIVING</span>') + '</div>' +
             '<div style="color:#94a3b8;font-size:11px;margin-bottom:6px;">' + (d.description || '') + '</div>' +
@@ -633,6 +682,31 @@ async function lookupWikiAndImages() {
         const pages = Object.values((cd.query && cd.query.pages) || {});
         const urls = pages.map(p => p.imageinfo && p.imageinfo[0] && (p.imageinfo[0].thumburl || p.imageinfo[0].url)).filter(Boolean).slice(0, 6);
         imgsDiv.innerHTML = urls.length ? urls.map(u => '<img src="' + u + '" style="width:100%;height:78px;object-fit:cover;border-radius:6px;border:1px solid #222b46;">').join('') : '<div style="color:#64748b;font-size:11px;">No Wikimedia thumbnails found.</div>';
+
+        if (groqKey) {
+            groqDiv.innerHTML = '<span style="color:#38bdf8;">Synthesizing Google Lens intelligence via Groq AI…</span>';
+            const gr = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                method: 'POST',
+                headers: {'Authorization': 'Bearer ' + groqKey, 'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    model: 'openai/gpt-oss-20b',
+                    messages: [
+                        {role: 'system', content: 'Return strict JSON with keys: category, living_or_nonliving, structure_and_materials, primary_uses, visual_cues.'},
+                        {role: 'user', content: 'Detected object: ' + q + '. Wikipedia summary: ' + (d.extract || '')}
+                    ],
+                    response_format: {type: 'json_object'},
+                    temperature: 0.1,
+                    max_tokens: 220,
+                }),
+            });
+            const gd = await gr.json();
+            const parsed = JSON.parse(gd.choices[0].message.content);
+            groqDiv.innerHTML =
+                '<div style="display:flex;gap:8px;margin-bottom:6px;"><span class="badge b-purple">' + (parsed.category || q) + '</span><span class="badge b-green">' + (parsed.living_or_nonliving || '') + '</span></div>' +
+                '<div><b>Structure &amp; Materials:</b> ' + (parsed.structure_and_materials || '') + '</div>' +
+                '<div><b>Primary Uses:</b> ' + (parsed.primary_uses || '') + '</div>' +
+                '<div><b>Visual Cues:</b> ' + (parsed.visual_cues || '') + '</div>';
+        }
     } catch (e) {
         out.textContent = 'Lookup failed: ' + e;
     }
@@ -648,16 +722,10 @@ function addCustomFocus() {
 
 function saveSnap() {
     const c = document.getElementById('vcanvas');
-    const a = document.createElement('a');
-    a.download = 'vision_snap_' + Date.now() + '.png';
-    a.href = c.toDataURL('image/png');
-    a.click();
+    const a = document.createElement('a'); a.download = 'vision_snap_' + Date.now() + '.png'; a.href = c.toDataURL('image/png'); a.click();
 }
 
-// Annotation Studio Logic
-function syncTcClasses() {
-    document.getElementById('tc-class').innerHTML = tcClasses.map((c, i) => '<option value="' + i + '">' + i + ': ' + c + '</option>').join('');
-}
+function syncTcClasses() { document.getElementById('tc-class').innerHTML = tcClasses.map((c, i) => '<option value="' + i + '">' + i + ': ' + c + '</option>').join(''); }
 function addTcClass() {
     const v = (document.getElementById('tc-new-cls').value || '').trim().toLowerCase();
     if (!v) return;
@@ -668,11 +736,9 @@ function addTcClass() {
 }
 function grabFrameToAnnotate() {
     const src = document.getElementById('vcanvas');
-    tcSnapImg = new Image();
-    tcImgW = src.width; tcImgH = src.height;
+    tcSnapImg = new Image(); tcImgW = src.width; tcImgH = src.height;
     tcBoxes = Object.values(kfTracks).map(tr => ({
-        cls_id: Math.max(0, tcClasses.indexOf(tr.label.toLowerCase())),
-        label: tr.label.toLowerCase(),
+        cls_id: Math.max(0, tcClasses.indexOf(tr.label.toLowerCase())), label: tr.label.toLowerCase(),
         x1: Math.round(tr.x), y1: Math.round(tr.y), x2: Math.round(tr.x + tr.w), y2: Math.round(tr.y + tr.h),
     }));
     tcSnapImg.onload = () => { document.getElementById('train-hint').style.display = 'none'; drawTcCanvas(); };
@@ -687,10 +753,8 @@ function drawTcCanvas() {
     const sx = cvs.width / Math.max(1, tcImgW), sy = cvs.height / Math.max(1, tcImgH);
     tcBoxes.forEach((b, i) => {
         const col = tcColors[b.cls_id % tcColors.length];
-        ctx.strokeStyle = col; ctx.lineWidth = 2;
-        ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
-        ctx.fillStyle = col; ctx.font = 'bold 11px sans-serif';
-        ctx.fillText('#' + (i + 1) + ' ' + (tcClasses[b.cls_id] || b.label), b.x1 * sx + 3, Math.max(12, b.y1 * sy - 4));
+        ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.strokeRect(b.x1 * sx, b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
+        ctx.fillStyle = col; ctx.font = 'bold 11px sans-serif'; ctx.fillText('#' + (i + 1) + ' ' + (tcClasses[b.cls_id] || b.label), b.x1 * sx + 3, Math.max(12, b.y1 * sy - 4));
     });
     document.getElementById('tc-boxes-list').innerHTML = tcBoxes.length ? tcBoxes.map((b, i) =>
         '<span style="background:#0d101d;border:1px solid #38bdf8;padding:2px 7px;border-radius:6px;">#' + (i + 1) + ' ' + (tcClasses[b.cls_id] || b.label) +
@@ -703,15 +767,12 @@ function drawTcCanvas() {
     cvs.addEventListener('mousedown', e => {
         if (!tcSnapImg) return;
         const r = cvs.getBoundingClientRect();
-        sx = (e.clientX - r.left) * (tcImgW / r.width);
-        sy = (e.clientY - r.top) * (tcImgH / r.height);
-        down = true;
+        sx = (e.clientX - r.left) * (tcImgW / r.width); sy = (e.clientY - r.top) * (tcImgH / r.height); down = true;
     });
     window.addEventListener('mouseup', e => {
         if (!down) return; down = false;
         const r = cvs.getBoundingClientRect();
-        const ex = (e.clientX - r.left) * (tcImgW / r.width);
-        const ey = (e.clientY - r.top) * (tcImgH / r.height);
+        const ex = (e.clientX - r.left) * (tcImgW / r.width); const ey = (e.clientY - r.top) * (tcImgH / r.height);
         if (Math.abs(ex - sx) > 12 && Math.abs(ey - sy) > 12) {
             const cid = parseInt(document.getElementById('tc-class').value || '0');
             tcBoxes.push({cls_id: cid, label: tcClasses[cid], x1: Math.min(sx, ex), y1: Math.min(sy, ey), x2: Math.max(sx, ex), y2: Math.max(sy, ey)});
@@ -724,42 +785,28 @@ function saveTcSample(isNeg) {
     const cond = isNeg ? 'negative' : document.getElementById('tc-cond').value;
     const mis = isNeg ? 'hard_negative' : document.getElementById('tc-mistake').value;
     const note = document.getElementById('tc-note').value.trim() || (isNeg ? '0 boxes hard negative' : tcBoxes.length + ' verified boxes');
-    tcLogs.unshift({time: new Date().toLocaleTimeString(), cond, mis, note, boxes: isNeg ? [] : tcBoxes.slice()});
+    tcLogs.unshift({time: new Date().toLocaleTimeString(), cond, mis, note});
     document.getElementById('tc-log-list').innerHTML = tcLogs.map(l =>
         '<div style="background:#0d101d;padding:5px 8px;border-radius:5px;border-left:2px solid #4ade80;"><b>[' + l.time + ']</b> ' + l.cond + ' · ' + l.mis + ' → ' + l.note + '</div>'
     ).join('');
 }
 function downloadYoloExport() {
-    const lines = tcBoxes.map(b => {
-        const xc = ((b.x1 + b.x2) * 0.5 / tcImgW).toFixed(6), yc = ((b.y1 + b.y2) * 0.5 / tcImgH).toFixed(6);
-        const bw = ((b.x2 - b.x1) / tcImgW).toFixed(6), bh = ((b.y2 - b.y1) / tcImgH).toFixed(6);
-        return `${b.cls_id} ${xc} ${yc} ${bw} ${bh}`;
-    }).join('\n');
-    const blob = new Blob([lines], {type: 'text/plain'});
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'verified_labels.txt'; a.click();
+    const lines = tcBoxes.map(b => `${b.cls_id} ${((b.x1+b.x2)*0.5/tcImgW).toFixed(6)} ${((b.y1+b.y2)*0.5/tcImgH).toFixed(6)} ${((b.x2-b.x1)/tcImgW).toFixed(6)} ${((b.y2-b.y1)/tcImgH).toFixed(6)}`).join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines], {type: 'text/plain'})); a.download = 'verified_labels.txt'; a.click();
 }
 
-// Kalman Simulator in CV Math tab
 (() => {
     const c = document.getElementById('kf-demo');
     const ctx = c.getContext('2d');
     let tx = 230, ty = 95, auto = true, frame = 0, lagX = 230, lagY = 95, pX = 230, pY = 95, kfX = 230, kfY = 95, vx = 0, vy = 0;
-    c.addEventListener('mousemove', e => {
-        const r = c.getBoundingClientRect();
-        tx = (e.clientX - r.left) * (c.width / r.width); ty = (e.clientY - r.top) * (c.height / r.height); auto = false;
-    });
+    c.addEventListener('mousemove', e => { const r = c.getBoundingClientRect(); tx = (e.clientX - r.left) * (c.width / r.width); ty = (e.clientY - r.top) * (c.height / r.height); auto = false; });
     c.addEventListener('mouseleave', () => { auto = true; });
     function step() {
         frame++;
         if (auto) { const t = frame * 0.045; tx = 230 + Math.cos(t) * 160; ty = 95 + Math.sin(t * 1.7) * 45; }
         if (frame % 10 === 0) { pX = tx; pY = ty; }
-        if (frame % 10 === 4) {
-            lagX = pX; lagY = pY;
-            vx = 0.65 * vx + 0.35 * ((tx - kfX) * 0.25); vy = 0.65 * vy + 0.35 * ((ty - kfY) * 0.25);
-            kfX = 0.72 * kfX + 0.28 * tx; kfY = 0.72 * kfY + 0.28 * ty;
-        } else {
-            kfX += (tx - kfX) * 0.22 + vx * 0.35; kfY += (ty - kfY) * 0.22 + vy * 0.35;
-        }
+        if (frame % 10 === 4) { lagX = pX; lagY = pY; vx = 0.65 * vx + 0.35 * ((tx - kfX) * 0.25); vy = 0.65 * vy + 0.35 * ((ty - kfY) * 0.25); kfX = 0.72 * kfX + 0.28 * tx; kfY = 0.72 * kfY + 0.28 * ty; }
+        else { kfX += (tx - kfX) * 0.22 + vx * 0.35; kfY += (ty - kfY) * 0.22 + vy * 0.35; }
         ctx.fillStyle = '#050811'; ctx.fillRect(0, 0, c.width, c.height);
         ctx.fillStyle = '#38bdf8'; ctx.beginPath(); ctx.arc(tx, ty, 8, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = '#f87171'; ctx.lineWidth = 2; ctx.strokeRect(lagX - 28, lagY - 22, 56, 44);
@@ -771,10 +818,7 @@ function downloadYoloExport() {
     step();
 })();
 
-window.addEventListener('DOMContentLoaded', () => {
-    syncTcClasses();
-    detectSamplePhoto();
-});
+window.addEventListener('DOMContentLoaded', () => { syncGroqBtn(); syncTcClasses(); detectSamplePhoto(); });
 </script>
 </body>
 </html>

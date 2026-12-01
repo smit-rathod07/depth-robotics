@@ -44,7 +44,7 @@ class KalmanBoxFilter:
         # Log-odds Bayesian belief state
         self.log_odds = max(-1.5, min(2.0, _logit(initial_conf) * 0.7))
         self.hits = 1
-        self.confirmed = initial_conf >= 0.58
+        self.confirmed = initial_conf >= 0.42
 
     @staticmethod
     def _xyxy_to_cwh(box: list[int] | list[float]) -> tuple[float, float, float, float]:
@@ -144,7 +144,7 @@ class KalmanBoxFilter:
         llr = _logit(c_clamped)
         self.log_odds = max(-3.5, min(4.2, self.log_odds * 0.82 + llr * 0.65))
         self.hits += 1
-        if self.hits >= 2 or c_clamped >= 0.58:
+        if self.hits >= 2 or c_clamped >= 0.42:
             self.confirmed = True
 
         return self.get_belief_prob()
