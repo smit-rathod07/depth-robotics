@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Depth-Robotics — Google-Lens Vision &amp; Autonomous Robotics</title>
+<title>Universal Computer Vision &amp; Google Lens Engine</title>
 <style>
   :root {
     --bg: #080c17; --card: #12182d; --border: #253056;
@@ -13,12 +13,12 @@
   body { background: var(--bg); color: var(--text); line-height: 1.6; }
   .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 64px; }
   header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding-bottom: 22px; border-bottom: 1px solid var(--border); }
-  .brand { font-size: 22px; font-weight: 800; color: var(--cyan); letter-spacing: 0.4px; }
+  .brand { font-size: 21px; font-weight: 800; color: var(--cyan); letter-spacing: 0.4px; }
   .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 13px; border: 1px solid var(--border); color: var(--text); background: var(--card); cursor: pointer; }
   .btn.primary { background: #0284c7; border-color: var(--cyan); color: #fff; }
   .hero { margin-top: 28px; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 22px; align-items: center; }
   @media (max-width: 860px) { .hero { grid-template-columns: 1fr; } }
-  h1 { font-size: 34px; line-height: 1.18; margin-bottom: 12px; }
+  h1 { font-size: 33px; line-height: 1.18; margin-bottom: 12px; }
   .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 18px; }
   .pill { font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(56,189,248,0.12); color: var(--cyan); border: 1px solid rgba(56,189,248,0.3); }
   .pill.g { background: rgba(74,222,128,0.12); color: var(--green); border-color: rgba(74,222,128,0.3); }
@@ -35,29 +35,30 @@
   .metric { background: #0c1021; border: 1px solid var(--border); border-radius: 10px; padding: 12px; text-align: center; }
   .metric b { display: block; font-size: 22px; color: var(--green); }
   .metric span { font-size: 11px; color: var(--muted); }
+  input[type="text"] { background: #050811; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 12px; font-size: 13px; flex: 1; }
   footer { margin-top: 38px; text-align: center; color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); padding-top: 18px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div class="brand">🤖 DEPTH-ROBOTICS <span style="color:var(--muted);font-weight:400;font-size:13px;">v2.0</span></div>
+    <div class="brand">👁️ UNIVERSAL COMPUTER VISION &amp; GOOGLE LENS</div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;">
-      <a class="btn primary" href="https://github.com/smit-rathod07/depth-robotics" target="_blank">GitHub Repository →</a>
-      <a class="btn" href="#quickstart">Run Locally (Python)</a>
+      <a class="btn primary" href="https://github.com/smit-rathod07/depth-robotics" target="_blank">GitHub Source →</a>
+      <a class="btn" href="#quickstart">Run Live Webcam Engine</a>
     </div>
   </header>
 
   <section class="hero">
     <div>
-      <h1>Google-Lens Open-World Vision &amp; 3D Autonomous Robotics</h1>
+      <h1>Open-World Computer Vision, 3D Liveness &amp; Google-Lens Engine</h1>
       <p style="color:var(--muted);">
-        Real-time <strong>27.8 FPS</strong> multi-model detection (<strong>YOLO11m + OpenImages-600 + YOLOE-4585 + YOLOWorld + Fine-Tuned</strong>),
-        zero-lag <strong>8D Kalman + Optical Flow</strong> tracking, <strong>Depth Anything V2 3D Liveness</strong> spoof rejection,
-        <strong>CLIP 512D + Qwen3-VL OCR + Live Web Learning</strong>, 2D SLAM navigation, and an interactive Human-in-the-Loop Correction Studio.
+        Real-time <strong>27.8 FPS</strong> multi-model perception combining <strong>YOLO11m + OpenImages-600 + YOLOE-4585 + YOLOWorld + Fine-Tuned Specialist</strong>,
+        zero-lag <strong>8D Kalman + Optical Flow</strong> tracking, <strong>Depth Anything V2 3D Liveness</strong> anti-spoof verification,
+        <strong>CLIP 512D + Qwen3-VL OCR + Live Web Learning</strong>, and an interactive Human-in-the-Loop Correction Studio.
       </p>
       <div class="pill-row">
-        <span class="pill">4,585+600+80 Classes</span>
+        <span class="pill">5,265+ Living &amp; Non-Living Classes</span>
         <span class="pill g">27.8 FPS on Apple MPS</span>
         <span class="pill p">CLIP 512D Vector Memory</span>
         <span class="pill">3D Plane-Fit Anti-Spoof</span>
@@ -72,54 +73,85 @@
     <div class="metric"><b>27.8 FPS</b><span>Smooth Kalman+Flow Stream</span></div>
     <div class="metric"><b>0.9 ms</b><span>Lucas-Kanade Flow Update</span></div>
     <div class="metric"><b>77.3%</b><span>Unseen Test Precision (freeze=10)</span></div>
-    <div class="metric"><b>5,265+</b><span>Living &amp; Non-Living Classes</span></div>
-  </div>
-
-  <div class="card">
-    <h2>1. Interactive Simulation: Legacy Laggy Boxes vs. 30 FPS Kalman + Flow</h2>
-    <p style="color:var(--muted);font-size:13px;margin-bottom:10px;">
-      Move your cursor over the canvas below (or click <strong>Auto Orbit</strong>): the <span style="color:#f87171;">Red Box</span> demonstrates async AI snapback lag (~6 Hz inference updates jumping backward),
-      while the <span style="color:#4ade80;">Green Box</span> demonstrates our 8-state Constant-Velocity Kalman Filter + Optical Flow tracking smoothly between AI batches.
-    </p>
-    <canvas id="kf-demo" width="960" height="260"></canvas>
+    <div class="metric"><b>5,265+</b><span>Detectable Visual Concepts</span></div>
   </div>
 
   <div class="grid2">
     <div class="card">
-      <h2>2. Pipeline Architecture</h2>
-      <img class="img-frame" src="https://raw.githubusercontent.com/smit-rathod07/depth-robotics/main/assets/architecture_banner.png" alt="Architecture">
+      <h2>1. Live Simulation: Legacy Laggy Boxes vs. 30 Hz Kalman+Flow</h2>
+      <p style="color:var(--muted);font-size:12.5px;margin-bottom:10px;">
+        Move your cursor across the canvas: <span style="color:#f87171;">Red</span> simulates stale async AI snapback;
+        <span style="color:#4ade80;">Green</span> simulates our 8-state Constant-Velocity Kalman + Optical Flow filter.
+      </p>
+      <canvas id="kf-demo" width="520" height="240"></canvas>
+    </div>
+
+    <div class="card">
+      <h2>2. Try the Google-Lens Live Encyclopedia Lookup Right Here</h2>
+      <p style="color:var(--muted);font-size:12.5px;margin-bottom:10px;">
+        Test the live Wikipedia knowledge lookup used by <code>google_lens_engine.py</code> on any living or non-living object:
+      </p>
+      <div style="display:flex;gap:8px;margin-bottom:10px;">
+        <input type="text" id="wiki-q" value="Spectacles" placeholder="e.g. Arduino, Golden Retriever, Monstera, Wristwatch">
+        <button class="btn primary" onclick="lookupWiki()">🔍 Lookup</button>
+      </div>
+      <div id="wiki-out" style="background:#050811;border:1px solid #1e2948;border-radius:10px;padding:12px;font-size:12.5px;color:#cbd5e1;min-height:142px;">
+        Click <strong>Lookup</strong> to fetch live Wikipedia classification &amp; context.
+      </div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>3. Pure Computer Vision Pipeline</h2>
+      <img class="img-frame" src="https://raw.githubusercontent.com/smit-rathod07/depth-robotics/main/assets/architecture_banner.png" alt="Computer Vision Architecture">
     </div>
     <div class="card">
-      <h2>3. Unseen Test Benchmarks</h2>
+      <h2>4. Unseen Test Benchmarks</h2>
       <img class="img-frame" src="https://raw.githubusercontent.com/smit-rathod07/depth-robotics/main/assets/benchmark_comparison.png" alt="Benchmarks">
     </div>
   </div>
 
   <div class="card" id="quickstart">
-    <h2>4. Quick Start (Run Full PyTorch MPS + Google Lens + Webcam Console Locally)</h2>
-    <p style="color:var(--muted);font-size:13px;">Because this project runs PyTorch MPS GPU inference, OpenCV webcam capture, and local Ollama <code>qwen3-vl:4b</code> directly on your hardware, launch the live interactive console on <code>http://localhost:5050</code>:</p>
+    <h2>5. Quick Start (Run Full PyTorch + Google Lens + Webcam Console Locally)</h2>
+    <p style="color:var(--muted);font-size:13px;">Launch the full multi-tab console (<code>Vision Pro</code>, <code>Google Lens</code>, <code>Train &amp; Correct</code>, <code>CV Math</code>) on <code>http://localhost:5050</code>:</p>
     <pre>git clone https://github.com/smit-rathod07/depth-robotics.git
 cd depth-robotics
-python3 -m venv venv && source venv/bin/activate
+python3 -m venv venv &amp;&amp; source venv/bin/activate
 pip install -r requirements.txt
-
-# Launch the full multi-tab web console (Vision Pro, Google Lens, Train & Correct, CV Math, SLAM, RL)
 python3 app.py</pre>
   </div>
 
   <footer>
     Built by <a href="https://github.com/smit-rathod07" style="color:var(--cyan);">@smit-rathod07</a> ·
-    <a href="https://github.com/smit-rathod07/depth-robotics" style="color:var(--cyan);">Source Code on GitHub</a>
+    <a href="https://github.com/smit-rathod07/depth-robotics" style="color:var(--cyan);">GitHub Repository</a>
   </footer>
 </div>
 
 <script>
+async function lookupWiki() {
+  const q = (document.getElementById('wiki-q').value || '').trim();
+  const out = document.getElementById('wiki-out');
+  if (!q) return;
+  out.innerHTML = '<span style="color:#38bdf8;">Searching Wikipedia knowledge base…</span>';
+  try {
+    const s = await fetch('https://en.wikipedia.org/w/api.php?action=opensearch&limit=1&origin=*&format=json&search=' + encodeURIComponent(q));
+    const arr = await s.json();
+    const title = (arr[1] && arr[1][0]) ? arr[1][0] : q;
+    const r = await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title.replace(/ /g, '_')));
+    const d = await r.json();
+    out.innerHTML = '<b style="color:#4ade80;font-size:14px;">' + (d.title || title) + '</b> <span style="color:#94a3b8;">(' + (d.description || '') + ')</span><p style="margin-top:6px;">' + (d.extract || 'No summary found.') + '</p>';
+  } catch (e) {
+    out.textContent = 'Lookup failed: ' + e;
+  }
+}
+
 (() => {
   const c = document.getElementById('kf-demo');
   const ctx = c.getContext('2d');
-  let tx = 480, ty = 130, auto = true, frame = 0;
-  let lagX = 480, lagY = 130, pendingX = 480, pendingY = 130;
-  let kfX = 480, kfY = 130, vx = 0, vy = 0;
+  let tx = 260, ty = 120, auto = true, frame = 0;
+  let lagX = 260, lagY = 120, pendingX = 260, pendingY = 120;
+  let kfX = 260, kfY = 120, vx = 0, vy = 0;
 
   c.addEventListener('mousemove', e => {
     const r = c.getBoundingClientRect();
@@ -133,14 +165,12 @@ python3 app.py</pre>
     frame++;
     if (auto) {
       const t = frame * 0.045;
-      tx = 480 + Math.cos(t) * 320;
-      ty = 130 + Math.sin(t * 1.7) * 70;
+      tx = 260 + Math.cos(t) * 180;
+      ty = 120 + Math.sin(t * 1.7) * 60;
     }
-    // Simulate slow 6Hz AI snapshot every 10 ticks that finishes 4 ticks later
     if (frame % 10 === 0) { pendingX = tx; pendingY = ty; }
     if (frame % 10 === 4) {
       lagX = pendingX; lagY = pendingY;
-      // Kalman + Flow innovation correction
       vx = 0.65 * vx + 0.35 * ((tx - kfX) * 0.25);
       vy = 0.65 * vy + 0.35 * ((ty - kfY) * 0.25);
       kfX = 0.72 * kfX + 0.28 * tx;
@@ -149,28 +179,18 @@ python3 app.py</pre>
       kfX += (tx - kfX) * 0.22 + vx * 0.35;
       kfY += (ty - kfY) * 0.22 + vy * 0.35;
     }
-
     ctx.fillStyle = '#050811';
     ctx.fillRect(0, 0, c.width, c.height);
-
-    // True object target
     ctx.fillStyle = '#38bdf8';
-    ctx.beginPath(); ctx.arc(tx, ty, 12, 0, Math.PI * 2); ctx.fill();
-    ctx.font = 'bold 12px sans-serif';
-    ctx.fillText('True Moving Object', tx - 52, ty - 20);
-
-    // Laggy stale AI box
+    ctx.beginPath(); ctx.arc(tx, ty, 10, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = '#f87171'; ctx.lineWidth = 2;
-    ctx.strokeRect(lagX - 42, lagY - 34, 84, 68);
-    ctx.fillStyle = '#f87171';
-    ctx.fillText('Laggy AI-Only', lagX - 38, lagY + 48);
-
-    // Smooth Kalman+Flow box
+    ctx.strokeRect(lagX - 36, lagY - 28, 72, 56);
+    ctx.fillStyle = '#f87171'; ctx.font = 'bold 11px sans-serif';
+    ctx.fillText('Laggy AI-Only', lagX - 34, lagY + 42);
     ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 3;
-    ctx.strokeRect(kfX - 42, kfY - 34, 84, 68);
+    ctx.strokeRect(kfX - 36, kfY - 28, 72, 56);
     ctx.fillStyle = '#4ade80';
-    ctx.fillText('Kalman+Flow 30Hz', kfX - 48, kfY - 42);
-
+    ctx.fillText('Kalman+Flow 30Hz', kfX - 42, kfY - 36);
     requestAnimationFrame(step);
   }
   step();

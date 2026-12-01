@@ -31,8 +31,6 @@ from google_lens_engine import GoogleLensEngine
 from liveness_filter import LivenessVerifier
 from memory_brain import OllamaBrain, SpatialMemory
 from pose_expressions import HumanPoseAndExpressions, draw_pose_and_face_overlay
-from robot_brain_rl import SelfLearningRobotManager, RobotHardwareBridge
-from spatial_slam_map import SpatialSLAMMap
 from tracker_danger import ObjectTracker, draw_tracked_overlay
 from vision_depth import DepthEstimator
 
@@ -71,9 +69,6 @@ flow_tracker: OpticalFlowTracker | None = None
 reid_gallery: VisualReIDGallery | None = None
 tracker: ObjectTracker | None = None
 liveness_verifier = LivenessVerifier()
-slam_map = SpatialSLAMMap(map_size_m=12.0, resolution_m=0.06)
-rl_manager = SelfLearningRobotManager()
-hardware_bridge = RobotHardwareBridge()
 
 state_lock = threading.Lock()
 latest_raw_frame: np.ndarray | None = None
@@ -86,13 +81,13 @@ latest_math_logs: deque = deque(maxlen=25)
 latest_safety: dict = {
     "level": "SAFE",
     "headline": "Vision System Initializing…",
-    "steering": "FORWARD OK",
+    "steering": "CLEAR VIEW",
     "closest_dist": None,
     "danger_count": 0,
     "caution_count": 0,
 }
 
-active_ui_tab = "vision"  # "vision" | "math" | "slam" | "rl" | "hardware"
+active_ui_tab = "vision"  # "vision" | "lens" | "train" | "math"
 view_mode = "rgb"         # "rgb" | "depth" | "split"
 speed_mode = "fluent"     # "fluent" | "precision"
 show_skeleton = True
@@ -252,14 +247,6 @@ HTML_TEMPLATE = r"""
         .det-label { font-weight:700; color:#f1f5f9; font-size:12px; }
         .det-meta { display:flex; gap:8px; color:#94a3b8; font-size:10px; flex-wrap:wrap; }
 
-        .slam-panel, .rl-panel { display:none; flex-direction:column; gap:10px; width:100%; height:100%; }
-        .slam-panel.active, .rl-panel.active { display:flex; }
-        .nav-card {
-            background:#141829; border:1px solid #222b46; border-radius:8px; padding:9px 12px;
-            display:flex; flex-direction:column; gap:6px;
-        }
-        .nav-actions { display:flex; gap:8px; flex-wrap:wrap; }
-
         .metric-pill {
             background:rgba(56,189,248,0.12); color:#38bdf8; border:1px solid rgba(56,189,248,0.3);
             padding:2px 7px; border-radius:6px; font-size:10px; font-weight:600;
@@ -278,15 +265,12 @@ HTML_TEMPLATE = r"""
     <div class="header">
         <div class="title-wrap">
             <span style="font-size:18px;">🤖</span>
-            <h1>ROBOT VISION & AUTONOMOUS AGENT</h1>
+            <h1>UNIVERSAL COMPUTER VISION & GOOGLE LENS</h1>
             <div class="main-tabs">
                 <button class="mtab-btn active" id="tab-v" onclick="switchMainTab('vision')">👁️ Vision Pro</button>
                 <button class="mtab-btn" id="tab-l" onclick="switchMainTab('lens')">🔍 Google Lens</button>
                 <button class="mtab-btn" id="tab-t" onclick="switchMainTab('train')">🎓 Train & Correct</button>
                 <button class="mtab-btn" id="tab-m" onclick="switchMainTab('math')">🧮 CV Math</button>
-                <button class="mtab-btn" id="tab-s" onclick="switchMainTab('slam')">🗺️ 2D SLAM & Map</button>
-                <button class="mtab-btn" id="tab-r" onclick="switchMainTab('rl')">🧠 RL Learning</button>
-                <button class="mtab-btn" id="tab-h" onclick="switchMainTab('hardware')">🔌 Hardware</button>
             </div>
         </div>
 
@@ -358,49 +342,6 @@ HTML_TEMPLATE = r"""
                             <button onclick="learnFromWeb()" id="lens-web-btn" style="background:#16a34a;">🌐 Learn from Web</button>
                         </div>
                         <div id="lens-web-status" style="font-size:10px;color:#94a3b8;">Downloads real Wikimedia photos, filters with CLIP, embeds vectors, and expands YOLO classes!</div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- 2. SLAM Metric Occupancy Grid Map Canvas -->
-            <div id="slam-container" class="slam-panel">
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:0 8px;">
-                    <span style="font-size:13px;font-weight:700;color:#38bdf8;">🗺️ 2D Metric SLAM Map (12m x 12m)</span>
-                    <span id="slam-pose-hud" style="font-size:11px;color:#94a3b8;">Pose: (0.00m, 0.00m, 0°)</span>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:center;flex:1;">
-                    <canvas id="mapcanvas" width="320" height="320"></canvas>
-                </div>
-            </div>
-
-            <!-- 3. RL Self-Learning Robot Simulation Canvas -->
-            <div id="rl-container" class="rl-panel">
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:0 8px;">
-                    <span style="font-size:13px;font-weight:700;color:#4ade80;">🧠 Continuous Trial-and-Error Learning Simulation</span>
-                    <button class="sec" id="rl-toggle-btn" onclick="toggleRLTraining()">▶ Start RL Training</button>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:center;flex:1;">
-                    <canvas id="rlcanvas" width="320" height="320"></canvas>
-                </div>
-            </div>
-
-            <!-- 4. Hardware Bridge Panel -->
-            <div id="hw-container" style="display:none;width:100%;height:100%;flex-direction:column;justify-content:center;align-items:center;gap:16px;padding:30px;">
-                <div style="background:#13172c;border:1px solid #283156;border-radius:12px;padding:24px;max-width:540px;width:100%;">
-                    <h3 style="font-size:15px;color:#38bdf8;margin-bottom:12px;">🔌 Physical Robot Hardware Bridge</h3>
-                    <p style="font-size:12px;color:#94a3b8;line-height:1.6;margin-bottom:14px;">
-                        Connect an ESP32 or Raspberry Pi running <code>esp32_robot_firmware.ino</code>.
-                        Differential drive steering signals are broadcast live over USB Serial / WiFi.
-                    </p>
-                    <div style="display:flex;justify-content:space-between;margin-bottom:12px;font-size:12px;">
-                        <span>Serial Port: <code style="color:#4ade80;">/dev/tty.usbserial*</code></span>
-                        <span class="badge b-amber" id="hw-status-badge">STANDBY</span>
-                    </div>
-                    <div style="display:flex;gap:10px;">
-                        <button onclick="sendManualMotor('FORWARD')">⬆ Forward</button>
-                        <button onclick="sendManualMotor('TURN_LEFT')">⬅ Left</button>
-                        <button onclick="sendManualMotor('TURN_RIGHT')">➡ Right</button>
-                        <button class="danger" onclick="sendManualMotor('STOP')">⏹ Stop</button>
                     </div>
                 </div>
             </div>
@@ -569,21 +510,6 @@ HTML_TEMPLATE = r"""
                 </div>
             </div>
 
-            <!-- Autonomous Navigation & SLAM Section -->
-            <div class="section">
-                <h2>🧭 Autonomous Navigation & Memory</h2>
-                <div class="nav-card">
-                    <div style="display:flex;justify-content:space-between;font-size:11px;">
-                        <span style="color:#94a3b8;">Nav Status:</span>
-                        <span id="nav-status-lbl" style="color:#4ade80;font-weight:700;">IDLE</span>
-                    </div>
-                    <div class="nav-actions">
-                        <button onclick="returnHome()">🏠 Return Home (0, 0)</button>
-                        <button class="sec" onclick="openNavTarget()">🎯 Go to Object…</button>
-                    </div>
-                </div>
-            </div>
-
             <!-- Live Tracked Objects with 3D Liveness & Metric Distance -->
             <div class="section">
                 <h2>
@@ -593,28 +519,6 @@ HTML_TEMPLATE = r"""
                 <ul class="det-list" id="det-list">
                     <li style="color:#64748b;font-size:11px;padding:8px;">Scanning visual scene…</li>
                 </ul>
-            </div>
-
-            <!-- RL Training Telemetry Section -->
-            <div class="section">
-                <h2>
-                    🧠 Self-Learning Progress
-                    <span class="badge b-purple" id="rl-ep-badge" style="margin-left:auto;">EP 0</span>
-                </h2>
-                <div style="font-size:11px;display:flex;flex-direction:column;gap:5px;">
-                    <div style="display:flex;justify-content:space-between;">
-                        <span style="color:#94a3b8;">Success Rate:</span>
-                        <span id="rl-succ-rate" style="color:#4ade80;font-weight:700;">0.0%</span>
-                    </div>
-                    <div style="display:flex;justify-content:space-between;">
-                        <span style="color:#94a3b8;">Exploration Epsilon:</span>
-                        <span id="rl-epsilon" style="color:#38bdf8;">0.85</span>
-                    </div>
-                    <div style="display:flex;justify-content:space-between;">
-                        <span style="color:#94a3b8;">Learned State-Actions:</span>
-                        <span id="rl-states" style="color:#c084fc;">0 rules</span>
-                    </div>
-                </div>
             </div>
 
             <!-- Spatial Memory Section -->
@@ -636,7 +540,7 @@ HTML_TEMPLATE = r"""
 
         function switchMainTab(tab) {
             currentMainTab = tab;
-            ['v', 'l', 't', 'm', 's', 'r', 'h'].forEach(k => {
+            ['v', 'l', 't', 'm'].forEach(k => {
                 const b = document.getElementById('tab-' + k);
                 if (b) b.className = 'mtab-btn' + ((tab[0] === k) ? ' active' : '');
             });
@@ -645,9 +549,6 @@ HTML_TEMPLATE = r"""
             document.getElementById('lens-container').style.display = (tab === 'lens') ? 'flex' : 'none';
             document.getElementById('train-container').style.display = (tab === 'train') ? 'flex' : 'none';
             document.getElementById('math-container').style.display = (tab === 'math') ? 'flex' : 'none';
-            document.getElementById('slam-container').style.display = (tab === 'slam') ? 'flex' : 'none';
-            document.getElementById('rl-container').style.display = (tab === 'rl') ? 'flex' : 'none';
-            document.getElementById('hw-container').style.display = (tab === 'hardware') ? 'flex' : 'none';
             document.getElementById('view-mode-tabs').style.display = (tab === 'vision') ? 'flex' : 'none';
             if (tab === 'train') refreshTrainTab();
         }
@@ -711,36 +612,6 @@ HTML_TEMPLATE = r"""
             if (fl) fl.className = 'tab-btn' + (res.show_flow ? ' active' : '');
         }
 
-        async function returnHome() {
-            const r = await fetch('/api/slam/return_home', {method:'POST'});
-            const res = await r.json();
-            document.getElementById('nav-status-lbl').textContent = res.status;
-        }
-
-        async function openNavTarget() {
-            const obj = prompt("Enter object to navigate to (e.g. bottle, chair, person):");
-            if (obj) {
-                const r = await fetch('/api/slam/navigate/' + encodeURIComponent(obj), {method:'POST'});
-                const res = await r.json();
-                document.getElementById('nav-status-lbl').textContent = res.status;
-            }
-        }
-
-        async function toggleRLTraining() {
-            const r = await fetch('/api/rl/toggle', {method:'POST'});
-            const res = await r.json();
-            const btn = document.getElementById('rl-toggle-btn');
-            if (btn) btn.textContent = res.is_training ? '⏸ Pause RL Training' : '▶ Start RL Training';
-        }
-
-        async function sendManualMotor(act) {
-            await fetch('/api/hardware/action', {
-                method:'POST',
-                headers:{'Content-Type':'application/json'},
-                body: JSON.stringify({action: act})
-            });
-        }
-
         // Resilient Frame-by-Frame Loop with Zero Black-Screen Freezing
         (function startVideoLoop() {
             const canvas = document.getElementById('vcanvas');
@@ -774,50 +645,14 @@ HTML_TEMPLATE = r"""
             tick();
         })();
 
-        // SLAM & RL Render Loop
-        (function startMapAndRLLoop() {
-            const mCanvas = document.getElementById('mapcanvas');
-            const mCtx = mCanvas.getContext('2d');
-            const rCanvas = document.getElementById('rlcanvas');
-            const rCtx = rCanvas.getContext('2d');
-
-            async function tickSim() {
-                try {
-                    if (currentMainTab === 'slam') {
-                        const resp = await fetch('/api/map.jpg?t=' + Date.now(), {cache: 'no-store'});
-                        if (resp.ok) {
-                            const blob = await resp.blob();
-                            const bmp = await createImageBitmap(blob);
-                            mCtx.drawImage(bmp, 0, 0, mCanvas.width, mCanvas.height);
-                            bmp.close();
-                        }
-                    } else if (currentMainTab === 'rl') {
-                        const resp = await fetch('/api/rl_sim.jpg?t=' + Date.now(), {cache: 'no-store'});
-                        if (resp.ok) {
-                            const blob = await resp.blob();
-                            const bmp = await createImageBitmap(blob);
-                            rCtx.drawImage(bmp, 0, 0, rCanvas.width, rCanvas.height);
-                            bmp.close();
-                        }
-                    }
-                } catch (e) {}
-                setTimeout(tickSim, 60);
-            }
-            tickSim();
-        })();
-
         // Live Telemetry Poller
         async function poll() {
             try {
-                const [dR, sR, rR, mR] = await Promise.all([
+                const [dR, mR] = await Promise.all([
                     fetch('/api/detections', {cache: 'no-store'}),
-                    fetch('/api/slam/status', {cache: 'no-store'}),
-                    fetch('/api/rl/status', {cache: 'no-store'}),
                     fetch('/api/memory', {cache: 'no-store'}),
                 ]);
                 const d = await dR.json();
-                const s = await sR.json();
-                const r = await rR.json();
                 const m = await mR.json();
 
                 if (d.server_id) {
@@ -918,17 +753,6 @@ HTML_TEMPLATE = r"""
                         }).join('');
                     }
                 }
-
-                // SLAM status
-                document.getElementById('slam-pose-hud').textContent =
-                    'Pose: (' + s.pose.x.toFixed(2) + 'm, ' + s.pose.y.toFixed(2) + 'm, ' + (s.pose.theta_deg).toFixed(0) + '°) | Landmarks: ' + s.landmarks.length;
-                document.getElementById('nav-status-lbl').textContent = s.nav_status;
-
-                // RL status
-                document.getElementById('rl-ep-badge').textContent = 'EP ' + r.episodes;
-                document.getElementById('rl-succ-rate').textContent = r.success_rate_pct.toFixed(1) + '%';
-                document.getElementById('rl-epsilon').textContent = r.epsilon.toFixed(3);
-                document.getElementById('rl-states').textContent = r.learned_states + ' rules';
 
                 // Spatial Memory
                 document.getElementById('mem-count').textContent = m.total_known + ' remembered';
@@ -1377,24 +1201,6 @@ def video_feed():
     return resp
 
 
-@app.route("/api/map.jpg")
-def api_map_jpg():
-    bgr = slam_map.render_map_bgr(320)
-    _, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    resp = Response(jpg.tobytes(), mimetype="image/jpeg")
-    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    return resp
-
-
-@app.route("/api/rl_sim.jpg")
-def api_rl_sim_jpg():
-    bgr = rl_manager.render_sim_bgr(320)
-    _, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    resp = Response(jpg.tobytes(), mimetype="image/jpeg")
-    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    return resp
-
-
 @app.route("/api/detections")
 def api_detections():
     with state_lock:
@@ -1434,59 +1240,6 @@ def api_speed_mode(mode: str):
     elif target in ("fluent", "precision"):
         speed_mode = target
     return jsonify({"speed_mode": speed_mode})
-
-
-@app.route("/api/slam/status")
-def api_slam_status():
-    landmarks_list = [
-        {"name": lm.name, "track_id": lm.track_id, "x": lm.x, "y": lm.y, "conf": lm.confidence}
-        for lm in slam_map.landmarks.values()
-    ]
-    return jsonify({
-        "pose": {
-            "x": round(slam_map.robot_x, 2),
-            "y": round(slam_map.robot_y, 2),
-            "theta_deg": round(math.degrees(slam_map.robot_theta), 1),
-        },
-        "landmarks": landmarks_list,
-        "active_path_len": len(slam_map.active_path),
-        "nav_status": slam_map.nav_status,
-        "target": slam_map.target_name,
-    })
-
-
-@app.route("/api/slam/navigate/<obj_name>", methods=["POST"])
-def api_slam_navigate(obj_name):
-    ok = slam_map.navigate_to_object(obj_name)
-    return jsonify({"success": ok, "status": slam_map.nav_status})
-
-
-@app.route("/api/slam/return_home", methods=["POST"])
-def api_slam_return_home():
-    ok = slam_map.return_to_home()
-    return jsonify({"success": ok, "status": slam_map.nav_status})
-
-
-@app.route("/api/rl/status")
-def api_rl_status():
-    return jsonify(rl_manager.get_status())
-
-
-@app.route("/api/rl/toggle", methods=["POST"])
-def api_rl_toggle():
-    if rl_manager.is_training:
-        rl_manager.stop_learning()
-    else:
-        rl_manager.start_background_learning()
-    return jsonify({"is_training": rl_manager.is_training})
-
-
-@app.route("/api/hardware/action", methods=["POST"])
-def api_hw_action():
-    data = flask_request.get_json(silent=True) or {}
-    act = data.get("action", "STOP")
-    res = hardware_bridge.send_action(act)
-    return jsonify(res)
 
 
 @app.route("/api/view_mode/<mode>", methods=["POST"])
@@ -1666,7 +1419,7 @@ def main():
     global fps_value, ai_hz_val, yolo_ms_val, depth_ms_val, pose_ms_val, flow_ms_val, running
 
     print("=" * 72)
-    print("  🤖 ROBOT VISION & AUTONOMOUS AGENT CONSOLE — PRO 30+ FPS ENGINE")
+    print("  👁️ UNIVERSAL COMPUTER VISION & GOOGLE LENS ENGINE — 30+ FPS")
     print("=" * 72)
 
     # Start HTTP server immediately so port 5050 is available instantly
@@ -1706,8 +1459,6 @@ def main():
     reid_gallery = VisualReIDGallery(max_entries=48)
     tracker = ObjectTracker(max_missed_frames=12)
 
-    # Automatically start RL agent continuous learning in background
-    rl_manager.start_background_learning()
     brain.start(provide_brain_inputs)
 
     print("[Camera] Opening AVFoundation camera 0...")
@@ -1960,17 +1711,7 @@ def main():
             if is_new_ai:
                 memory.record_tracked_frame(tracked, safety, departed)
 
-            # 3. SLAM Odometry & Depth Raycasting
-            if curr_depth_map is not None and (frame_idx % 3 == 0):
-                slam_map.integrate_depth_scan(curr_depth_map)
-                slam_map.update_landmarks(tracked, frame_w=w)
-
-            # Step autonomous navigation path if active
-            nav_ctrl = slam_map.step_navigation()
-            if nav_ctrl["action"] != "STOP" and nav_ctrl["action"] != "ARRIVED":
-                hardware_bridge.send_action(nav_ctrl["action"])
-
-            # 4. Render Clean Overlays
+            # 3. Render Clean Overlays
             annotated = frame.copy()
             pulse_on = (frame_idx % 8) < 5
             flow_tracker.draw_overlay(annotated, show_points=show_flow)
@@ -2018,10 +1759,9 @@ def main():
             time.sleep(wait_time)
 
     except KeyboardInterrupt:
-        print("\nShutting down robot vision...")
+        print("\nShutting down vision engine...")
     finally:
         running = False
-        rl_manager.stop_learning()
         brain.stop()
         memory.save()
         cap.release()
