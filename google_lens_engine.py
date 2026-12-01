@@ -568,7 +568,7 @@ class GoogleLensEngine:
                 ],
                 "response_format": {"type": "json_object"},
                 "temperature": 0.1,
-                "max_tokens": 180,
+                "max_tokens": 700,
             }
             req = urllib.request.Request(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -576,7 +576,7 @@ class GoogleLensEngine:
                 headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
-                    "User-Agent": USER_AGENT,
+                    "User-Agent": "Mozilla/5.0",
                 },
             )
             with urllib.request.urlopen(req, timeout=6) as r:

@@ -155,7 +155,7 @@ class ObjectTracker:
             active = [
                 self._to_dict(tr, frame_w, frame_h)
                 for tr in self.tracks.values()
-                if tr.kalman.confirmed and tr.missed <= 6
+                if tr.kalman.confirmed and tr.belief >= 0.35 and tr.missed <= 6
             ]
             active.sort(key=lambda x: (x["danger_score"], x["closeness"], x["belief"]), reverse=True)
             safety = self._compute_robot_safety(active, frame_w)
@@ -255,7 +255,7 @@ class ObjectTracker:
         active = [
             self._to_dict(tr, frame_w, frame_h)
             for tr in self.tracks.values()
-            if tr.kalman.confirmed and (tr.missed == 0 or tr.missed <= 5)
+            if tr.kalman.confirmed and tr.belief >= 0.35 and (tr.missed == 0 or tr.missed <= 5)
         ]
         active.sort(key=lambda x: (x["danger_score"], x["closeness"], x["belief"]), reverse=True)
         safety = self._compute_robot_safety(active, frame_w)
