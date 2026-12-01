@@ -1,0 +1,13 @@
+torch>=2.2.0
+torchvision>=0.17.0
+ultralytics>=8.3.0
+opencv-python>=4.9.0
+numpy>=1.26.0
+pillow>=10.0.0
+flask>=3.0.0
+transformers>=4.40.0
+mediapipe>=0.10.14
+requests>=2.31.0
+ftfy>=6.1.0
+regex>=2023.12.25
+git+https://github.com/openai/CLIP.git

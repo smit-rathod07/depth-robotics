@@ -5,27 +5,26 @@ __pycache__/
 .env
 .DS_Store
 
-# Model weights
+# Model weights & runtime state
 *.pt
 weights/
+face_landmarker.task
+detection_memory.json
+server.log
+*.log
 
-# Datasets and recordings
+# Private datasets, logs, and recordings
+datasets/
 custom_dataset/
+lens_memory/
+runs/
 *.mp4
 *.mov
+*.zip
 
-# Generated debug images
+# Local debug snapshots (keep assets/ and docs/ tracked!)
 matches*.jpg
 *_detected.jpg
 robot_snap_*.jpg
 snapshot_*.jpg
-
 *.JPG
-detection_memory.json
-face_landmarker.task
-
-# Custom training data and model outputs
-datasets/
-runs/
-lens_memory/
-*.zip
