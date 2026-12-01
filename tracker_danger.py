@@ -457,19 +457,10 @@ class ObjectTracker:
 
         if dangers:
             top = dangers[0]
-            if center_blocked:
-                if not left_blocked:
-                    steer = "STEER LEFT"
-                elif not right_blocked:
-                    steer = "STEER RIGHT"
-                else:
-                    steer = "STOP / REVERSE"
-            else:
-                steer = "HOLD / YIELD"
             return {
                 "level": "DANGER",
-                "headline": f"DANGER: {top['label']} #{top['track_id']} {top['motion']} ({int(top['closeness'])}% close)",
-                "steering": steer,
+                "headline": f"PROXIMITY ALERT: {top['label']} #{top['track_id']} {top['motion']} ({int(top['closeness'])}% close)",
+                "steering": "NEAR SUBJECT",
                 "closest_dist": top["est_dist"],
                 "danger_count": len(dangers),
                 "caution_count": len(cautions),
@@ -477,16 +468,10 @@ class ObjectTracker:
 
         if cautions:
             top = cautions[0]
-            if center_blocked and not left_blocked:
-                steer = "VEER LEFT"
-            elif center_blocked and not right_blocked:
-                steer = "VEER RIGHT"
-            else:
-                steer = "SLOW DOWN"
             return {
                 "level": "CAUTION",
-                "headline": f"CAUTION: {top['label']} #{top['track_id']} {top['motion']} ({top['est_dist']})",
-                "steering": steer,
+                "headline": f"APPROACHING: {top['label']} #{top['track_id']} {top['motion']} ({top['est_dist']})",
+                "steering": "TRACKING NEAR",
                 "closest_dist": top["est_dist"],
                 "danger_count": 0,
                 "caution_count": len(cautions),
@@ -494,8 +479,8 @@ class ObjectTracker:
 
         return {
             "level": "SAFE",
-            "headline": f"PATH CLEAR — Closest: {closest['label']} ({closest['est_dist']})",
-            "steering": "FORWARD OK",
+            "headline": f"SCENE CLEAR — Closest: {closest['label']} ({closest['est_dist']})",
+            "steering": "CLEAR VIEW",
             "closest_dist": closest["est_dist"],
             "danger_count": 0,
             "caution_count": 0,

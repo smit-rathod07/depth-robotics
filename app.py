@@ -133,7 +133,7 @@ HTML_TEMPLATE = r"""
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Robot Vision & Autonomous Learning Console</title>
+    <title>Universal Computer Vision & Google Lens</title>
     <style>
         * { margin:0; padding:0; box-sizing:border-box; }
         body {
@@ -264,7 +264,7 @@ HTML_TEMPLATE = r"""
 <body>
     <div class="header">
         <div class="title-wrap">
-            <span style="font-size:18px;">🤖</span>
+            <span style="font-size:18px;">👁️</span>
             <h1>UNIVERSAL COMPUTER VISION & GOOGLE LENS</h1>
             <div class="main-tabs">
                 <button class="mtab-btn active" id="tab-v" onclick="switchMainTab('vision')">👁️ Vision Pro</button>
@@ -292,8 +292,8 @@ HTML_TEMPLATE = r"""
     </div>
 
     <div class="safety-bar safety-SAFE" id="safety-bar">
-        <span id="safety-text">PATH CLEAR — Real-Time Spatial Awareness Active</span>
-        <span class="steer-pill" id="steer-pill">FORWARD OK</span>
+        <span id="safety-text">MONITORING — Real-Time Universal Vision Active</span>
+        <span class="steer-pill" id="steer-pill">CLEAR VIEW</span>
     </div>
 
     <div class="main-container">

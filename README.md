@@ -9,8 +9,8 @@
 [![PyTorch MPS / CUDA](https://img.shields.io/badge/PyTorch-MPS_%7C_CUDA-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![Ultralytics YOLO + CLIP](https://img.shields.io/badge/5,265+_Classes-YOLO11_+_YOLOE_+_CLIP-4ade80?style=for-the-badge)](https://docs.ultralytics.com/)
 
-### 👉 **[Live Interactive Vision & Webcam AI Demo: `https://smit-rathod07.github.io/depth-robotics/`](https://smit-rathod07.github.io/depth-robotics/)** 👈
-*(Run live browser neural object detection + photo upload + Living/Non-Living Google-Lens Wikipedia lookup + Kalman+Flow simulator immediately in Chrome/Safari!)*
+### 👉 **[Launch Live Console: `UNIVERSAL COMPUTER VISION & GOOGLE LENS` (`smit-rathod07.github.io/depth-robotics`)](https://smit-rathod07.github.io/depth-robotics/)** 👈
+*(Opens the live 4-tab Computer Vision & Google Lens Web Console directly in your browser — run webcam/photo neural detection, Kalman 30Hz smoothing, live Wikipedia/Wikimedia Lens lookups, and manual annotation exports!)*
 
 </div>
 
