@@ -1,16 +1,16 @@
 <div align="center">
 
-![Universal Computer Vision Architecture Banner](assets/architecture_banner.png)
+![Universal Computer Vision Architecture Banner](assets/cv_architecture_v2.png)
 
 # 👁️ Universal Computer Vision & Google-Lens Engine
 
-[![Live Computer Vision Explorer](https://img.shields.io/badge/🌐_Live_Computer_Vision_Explorer-Open_Now-0ea5e9?style=for-the-badge)](https://smit-rathod07.github.io/depth-robotics/)
+[![Live In-Browser Vision Demo](https://img.shields.io/badge/🌐_Live_Vision_Demo-Try_In_Browser-0ea5e9?style=for-the-badge)](https://smit-rathod07.github.io/depth-robotics/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PyTorch MPS / CUDA](https://img.shields.io/badge/PyTorch-MPS_%7C_CUDA-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![Ultralytics YOLO + CLIP](https://img.shields.io/badge/5,265+_Classes-YOLO11_+_YOLOE_+_CLIP-4ade80?style=for-the-badge)](https://docs.ultralytics.com/)
 
-**[🌐 Open the Live Interactive Computer Vision Explorer](https://smit-rathod07.github.io/depth-robotics/)**  
-*(Interactive Kalman+Flow smoothing simulator, live Google-Lens Wikipedia lookup, empirical benchmarks, and local setup guide.)*
+### 👉 **[Live Interactive Vision & Webcam AI Demo: `https://smit-rathod07.github.io/depth-robotics/`](https://smit-rathod07.github.io/depth-robotics/)** 👈
+*(Run live browser neural object detection + photo upload + Living/Non-Living Google-Lens Wikipedia lookup + Kalman+Flow simulator immediately in Chrome/Safari!)*
 
 </div>
 
@@ -69,13 +69,13 @@ depth-robotics/
 ├── train.py                   # Transfer-learning CLI + unseen test/ evaluation & baseline comparison
 ├── bootstrap_dataset.py       # Leakage-free COCO train2017 / val2017 balanced bootstrapper
 ├── orb_match.py               # Standalone CLAHE + multi-scale ORB + USAC_MAGSAC feature matcher
-├── docs/index.html            # Live interactive GitHub Pages Computer Vision explorer
+├── docs/                      # Live GitHub Pages Interactive Vision App (https://smit-rathod07.github.io/depth-robotics/)
 └── assets/                    # Architecture, benchmark, and inference visuals
 ```
 
 ---
 
-## 🚀 Quick Start (Run Locally with Webcam + GPU/MPS)
+## 🚀 Quick Start (Run Full PyTorch/MPS Engine Locally)
 
 ```bash
 git clone https://github.com/smit-rathod07/depth-robotics.git

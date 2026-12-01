@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Universal Computer Vision &amp; Google Lens Engine</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 <style>
   :root {
     --bg: #080c17; --card: #12182d; --border: #253056;
@@ -11,26 +13,28 @@
   }
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { background: var(--bg); color: var(--text); line-height: 1.6; }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 64px; }
-  header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding-bottom: 22px; border-bottom: 1px solid var(--border); }
-  .brand { font-size: 21px; font-weight: 800; color: var(--cyan); letter-spacing: 0.4px; }
-  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 13px; border: 1px solid var(--border); color: var(--text); background: var(--card); cursor: pointer; }
+  .wrap { max-width: 1140px; margin: 0 auto; padding: 24px 20px 64px; }
+  header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+  .brand { font-size: 20px; font-weight: 800; color: var(--cyan); letter-spacing: 0.4px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 15px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 13px; border: 1px solid var(--border); color: var(--text); background: var(--card); cursor: pointer; }
+  .btn:hover { border-color: var(--cyan); }
   .btn.primary { background: #0284c7; border-color: var(--cyan); color: #fff; }
-  .hero { margin-top: 28px; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 22px; align-items: center; }
+  .btn.success { background: #16a34a; border-color: #4ade80; color: #fff; }
+  .hero { margin-top: 24px; display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 22px; align-items: center; }
   @media (max-width: 860px) { .hero { grid-template-columns: 1fr; } }
-  h1 { font-size: 33px; line-height: 1.18; margin-bottom: 12px; }
-  .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 18px; }
+  h1 { font-size: 32px; line-height: 1.18; margin-bottom: 12px; }
+  .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 10px; }
   .pill { font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(56,189,248,0.12); color: var(--cyan); border: 1px solid rgba(56,189,248,0.3); }
   .pill.g { background: rgba(74,222,128,0.12); color: var(--green); border-color: rgba(74,222,128,0.3); }
   .pill.p { background: rgba(192,132,252,0.12); color: var(--purple); border-color: rgba(192,132,252,0.3); }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-top: 22px; }
-  .card h2 { font-size: 18px; color: var(--cyan); margin-bottom: 10px; }
+  .card h2 { font-size: 17px; color: var(--cyan); margin-bottom: 10px; }
   .img-frame { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
   @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
   canvas { width: 100%; background: #050811; border-radius: 10px; border: 1px solid #1e2948; display: block; }
   pre { background: #050811; border: 1px solid #1e2948; padding: 14px; border-radius: 10px; overflow-x: auto; font-size: 12.5px; color: #cbd5e1; margin-top: 10px; }
-  .metric-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 14px; }
+  .metric-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 16px; }
   @media (max-width: 720px) { .metric-grid { grid-template-columns: repeat(2, 1fr); } }
   .metric { background: #0c1021; border: 1px solid var(--border); border-radius: 10px; padding: 12px; text-align: center; }
   .metric b { display: block; font-size: 22px; color: var(--green); }
@@ -45,7 +49,8 @@
     <div class="brand">👁️ UNIVERSAL COMPUTER VISION &amp; GOOGLE LENS</div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;">
       <a class="btn primary" href="https://github.com/smit-rathod07/depth-robotics" target="_blank">GitHub Source →</a>
-      <a class="btn" href="#quickstart">Run Live Webcam Engine</a>
+      <a class="btn" href="#live-demo">▶ Try Live Vision</a>
+      <a class="btn" href="#quickstart">Run Full PyTorch Engine</a>
     </div>
   </header>
 
@@ -54,8 +59,8 @@
       <h1>Open-World Computer Vision, 3D Liveness &amp; Google-Lens Engine</h1>
       <p style="color:var(--muted);">
         Real-time <strong>27.8 FPS</strong> multi-model perception combining <strong>YOLO11m + OpenImages-600 + YOLOE-4585 + YOLOWorld + Fine-Tuned Specialist</strong>,
-        zero-lag <strong>8D Kalman + Optical Flow</strong> tracking, <strong>Depth Anything V2 3D Liveness</strong> anti-spoof verification,
-        <strong>CLIP 512D + Qwen3-VL OCR + Live Web Learning</strong>, and an interactive Human-in-the-Loop Correction Studio.
+        zero-lag <strong>8D Kalman + Optical Flow</strong> tracking, <strong>Depth Anything V2 3D Liveness</strong> anti-spoof rejection,
+        <strong>CLIP 512D + Qwen3-VL OCR + Live Web Learning</strong>, and a Human-in-the-Loop Correction Studio.
       </p>
       <div class="pill-row">
         <span class="pill">5,265+ Living &amp; Non-Living Classes</span>
@@ -65,7 +70,7 @@
       </div>
     </div>
     <div class="card" style="margin-top:0;">
-      <img class="img-frame" src="https://raw.githubusercontent.com/smit-rathod07/depth-robotics/main/assets/showcase_rgb_depth.png" alt="Live Multi-Model RGB + Depth Anything V2 Inference">
+      <img class="img-frame" src="./assets/showcase_rgb_depth.png" alt="Live Multi-Model RGB Fusion and Depth Anything V2 Inference">
     </div>
   </section>
 
@@ -76,45 +81,64 @@
     <div class="metric"><b>5,265+</b><span>Detectable Visual Concepts</span></div>
   </div>
 
-  <div class="grid2">
-    <div class="card">
-      <h2>1. Live Simulation: Legacy Laggy Boxes vs. 30 Hz Kalman+Flow</h2>
-      <p style="color:var(--muted);font-size:12.5px;margin-bottom:10px;">
-        Move your cursor across the canvas: <span style="color:#f87171;">Red</span> simulates stale async AI snapback;
-        <span style="color:#4ade80;">Green</span> simulates our 8-state Constant-Velocity Kalman + Optical Flow filter.
-      </p>
-      <canvas id="kf-demo" width="520" height="240"></canvas>
+  <!-- Live In-Browser AI Computer Vision Demo -->
+  <div class="card" id="live-demo">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+      <div>
+        <h2 style="margin-bottom:2px;">1. Try Real-Time Computer Vision Live in Your Browser</h2>
+        <div style="font-size:12px;color:var(--muted);">Runs neural detection (<code>COCO-SSD</code>) + Kalman box smoothing + Living/Non-Living classification + Click-to-Lookup Google Lens locally on your browser GPU.</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn success" onclick="startLiveWebcam()">📷 Start Webcam AI</button>
+        <button class="btn primary" onclick="detectSamplePhoto()">🖼️ Detect Sample Photo</button>
+        <label class="btn" style="cursor:pointer;">📤 Upload Image<input type="file" accept="image/*" style="display:none;" onchange="handleUpload(event)"></label>
+        <button class="btn" onclick="stopWebcam()">⏹ Stop</button>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>2. Try the Google-Lens Live Encyclopedia Lookup Right Here</h2>
-      <p style="color:var(--muted);font-size:12.5px;margin-bottom:10px;">
-        Test the live Wikipedia knowledge lookup used by <code>google_lens_engine.py</code> on any living or non-living object:
-      </p>
-      <div style="display:flex;gap:8px;margin-bottom:10px;">
-        <input type="text" id="wiki-q" value="Spectacles" placeholder="e.g. Arduino, Golden Retriever, Monstera, Wristwatch">
-        <button class="btn primary" onclick="lookupWiki()">🔍 Lookup</button>
+    <div class="grid2" style="margin-top:0;">
+      <div>
+        <video id="wb-video" autoplay playsinline muted style="display:none;"></video>
+        <canvas id="wb-canvas" width="640" height="420" style="cursor:pointer;"></canvas>
+        <div id="wb-status" style="font-size:12px;color:var(--muted);margin-top:6px;">Click <strong>Detect Sample Photo</strong> or <strong>Start Webcam AI</strong> to run neural object detection!</div>
       </div>
-      <div id="wiki-out" style="background:#050811;border:1px solid #1e2948;border-radius:10px;padding:12px;font-size:12.5px;color:#cbd5e1;min-height:142px;">
-        Click <strong>Lookup</strong> to fetch live Wikipedia classification &amp; context.
+      <div style="background:#050811;border:1px solid #1e2948;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px;">
+        <h3 style="font-size:14px;color:var(--cyan);">🔍 Google Lens Inspector &amp; Live Wikipedia</h3>
+        <div style="display:flex;gap:8px;">
+          <input type="text" id="wiki-q" value="Cat" placeholder="Click any detected object or type anything…">
+          <button class="btn primary" onclick="lookupWiki()">🔍 Lookup</button>
+        </div>
+        <div id="wb-dets-pills" style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px;"></div>
+        <div id="wiki-out" style="font-size:12.5px;color:#cbd5e1;flex:1;overflow-y:auto;">
+          Detected objects show up here with <strong>Living vs Non-Living</strong> classification. Click any tag or box to fetch live Wikipedia knowledge!
+        </div>
       </div>
     </div>
   </div>
 
   <div class="grid2">
     <div class="card">
-      <h2>3. Pure Computer Vision Pipeline</h2>
-      <img class="img-frame" src="https://raw.githubusercontent.com/smit-rathod07/depth-robotics/main/assets/architecture_banner.png" alt="Computer Vision Architecture">
+      <h2>2. Kalman+Flow vs. Stale AI Snapback Simulator</h2>
+      <p style="color:var(--muted);font-size:12.5px;margin-bottom:10px;">
+        Move your cursor over the canvas: <span style="color:#f87171;">Red</span> simulates stale async AI snapback;
+        <span style="color:#4ade80;">Green</span> simulates our 8-state Constant-Velocity Kalman + Optical Flow predictor.
+      </p>
+      <canvas id="kf-demo" width="520" height="230"></canvas>
     </div>
     <div class="card">
-      <h2>4. Unseen Test Benchmarks</h2>
-      <img class="img-frame" src="https://raw.githubusercontent.com/smit-rathod07/depth-robotics/main/assets/benchmark_comparison.png" alt="Benchmarks">
+      <h2>3. Unseen Test Benchmarks</h2>
+      <img class="img-frame" src="./assets/benchmark_comparison.png" alt="Empirical Unseen Test Benchmarks">
     </div>
+  </div>
+
+  <div class="card">
+    <h2>4. Pure Computer Vision 5-Stage Pipeline</h2>
+    <img class="img-frame" src="./assets/cv_architecture_v2.png" alt="Universal Computer Vision Pipeline">
   </div>
 
   <div class="card" id="quickstart">
-    <h2>5. Quick Start (Run Full PyTorch + Google Lens + Webcam Console Locally)</h2>
-    <p style="color:var(--muted);font-size:13px;">Launch the full multi-tab console (<code>Vision Pro</code>, <code>Google Lens</code>, <code>Train &amp; Correct</code>, <code>CV Math</code>) on <code>http://localhost:5050</code>:</p>
+    <h2>5. Full Local Engine (YOLO11m + OpenImages-600 + YOLOE-4585 + Depth Anything V2 + CLIP + Qwen3-VL)</h2>
+    <p style="color:var(--muted);font-size:13px;">Launch the full Python/MPS console (<code>Vision Pro</code>, <code>Google Lens</code>, <code>Train &amp; Correct</code>, <code>CV Math</code>) on <code>http://localhost:5050</code>:</p>
     <pre>git clone https://github.com/smit-rathod07/depth-robotics.git
 cd depth-robotics
 python3 -m venv venv &amp;&amp; source venv/bin/activate
@@ -129,6 +153,159 @@ python3 app.py</pre>
 </div>
 
 <script>
+const LIVING_SET = new Set(['person', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe', 'potted plant']);
+let cocoModel = null;
+let wbStream = null;
+let wbRunning = false;
+let smoothBoxes = {};
+let lastPreds = [];
+
+async function ensureModel() {
+  if (cocoModel) return cocoModel;
+  const st = document.getElementById('wb-status');
+  st.innerHTML = '<span style="color:#38bdf8;">Loading browser TensorFlow.js COCO-SSD model…</span>';
+  cocoModel = await cocoSsd.load({base: 'lite_mobilenet_v2'});
+  return cocoModel;
+}
+
+function drawDetectionsOnCanvas(sourceEl, preds, latencyMs) {
+  const cvs = document.getElementById('wb-canvas');
+  const ctx = cvs.getContext('2d');
+  const sw = sourceEl.videoWidth || sourceEl.naturalWidth || 640;
+  const sh = sourceEl.videoHeight || sourceEl.naturalHeight || 420;
+  cvs.width = 640;
+  cvs.height = Math.round(640 * sh / Math.max(1, sw));
+  ctx.drawImage(sourceEl, 0, 0, cvs.width, cvs.height);
+
+  const sx = cvs.width / Math.max(1, sw);
+  const sy = cvs.height / Math.max(1, sh);
+  lastPreds = [];
+
+  preds.forEach((p, idx) => {
+    const [bx, by, bw, bh] = p.bbox;
+    const tx = bx * sx, ty = by * sy, tw = bw * sx, th = bh * sy;
+    const key = p.class + '_' + idx;
+    if (!smoothBoxes[key]) {
+      smoothBoxes[key] = {x: tx, y: ty, w: tw, h: th};
+    } else {
+      const sb = smoothBoxes[key];
+      sb.x = 0.65 * tx + 0.35 * sb.x;
+      sb.y = 0.65 * ty + 0.35 * sb.y;
+      sb.w = 0.65 * tw + 0.35 * sb.w;
+      sb.h = 0.65 * th + 0.35 * sb.h;
+    }
+    const b = smoothBoxes[key];
+    const isLiv = LIVING_SET.has(p.class.toLowerCase());
+    const col = isLiv ? '#4ade80' : '#38bdf8';
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    const labelTxt = p.class + ' ' + Math.round(p.score * 100) + '% [' + (isLiv ? 'LIVING' : 'NON-LIVING') + ']';
+    ctx.font = 'bold 12px sans-serif';
+    const lw = ctx.measureText(labelTxt).width + 10;
+    ctx.fillStyle = col;
+    ctx.fillRect(b.x, Math.max(0, b.y - 20), lw, 20);
+    ctx.fillStyle = '#050811';
+    ctx.fillText(labelTxt, b.x + 5, Math.max(14, b.y - 6));
+    lastPreds.push({label: p.class, score: p.score, isLiv, x: b.x, y: b.y, w: b.w, h: b.h});
+  });
+
+  document.getElementById('wb-dets-pills').innerHTML = lastPreds.map(d =>
+    '<button class="btn" style="padding:3px 9px;font-size:11px;border-color:' + (d.isLiv ? '#4ade80' : '#38bdf8') + ';" onclick="document.getElementById(\'wiki-q\').value=\'' + d.label + '\';lookupWiki();">' +
+    d.label + ' (' + Math.round(d.score * 100) + '%) · ' + (d.isLiv ? 'LIVING' : 'NON-LIVING') + '</button>'
+  ).join('');
+
+  document.getElementById('wb-status').innerHTML =
+    '<span style="color:#4ade80;">Detected ' + preds.length + ' objects in ' + latencyMs.toFixed(0) + ' ms (Click any box for Google Lens Wikipedia)</span>';
+}
+
+async function detectSamplePhoto() {
+  stopWebcam();
+  const model = await ensureModel();
+  const img = new Image();
+  img.onload = async () => {
+    const t0 = performance.now();
+    const preds = await model.detect(img, 10, 0.35);
+    smoothBoxes = {};
+    drawDetectionsOnCanvas(img, preds, performance.now() - t0);
+    if (preds.length) {
+      document.getElementById('wiki-q').value = preds[0].class;
+      lookupWiki();
+    }
+  };
+  img.src = './assets/sample_desk.jpg';
+}
+
+function handleUpload(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  stopWebcam();
+  const reader = new FileReader();
+  reader.onload = async ev => {
+    const model = await ensureModel();
+    const img = new Image();
+    img.onload = async () => {
+      const t0 = performance.now();
+      const preds = await model.detect(img, 12, 0.35);
+      smoothBoxes = {};
+      drawDetectionsOnCanvas(img, preds, performance.now() - t0);
+      if (preds.length) {
+        document.getElementById('wiki-q').value = preds[0].class;
+        lookupWiki();
+      }
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function startLiveWebcam() {
+  stopWebcam();
+  try {
+    const model = await ensureModel();
+    const video = document.getElementById('wb-video');
+    wbStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}, audio: false});
+    video.srcObject = wbStream;
+    await video.play();
+    wbRunning = true;
+    smoothBoxes = {};
+    async function loop() {
+      if (!wbRunning) return;
+      if (video.readyState >= 2) {
+        const t0 = performance.now();
+        const preds = await model.detect(video, 10, 0.40);
+        drawDetectionsOnCanvas(video, preds, performance.now() - t0);
+      }
+      requestAnimationFrame(loop);
+    }
+    loop();
+  } catch (err) {
+    document.getElementById('wb-status').textContent = 'Camera blocked or unavailable (' + err.message + '). Try Detect Sample Photo or Upload Image!';
+  }
+}
+
+function stopWebcam() {
+  wbRunning = false;
+  if (wbStream) {
+    wbStream.getTracks().forEach(t => t.stop());
+    wbStream = null;
+  }
+}
+
+document.getElementById('wb-canvas').addEventListener('click', e => {
+  const c = document.getElementById('wb-canvas');
+  const r = c.getBoundingClientRect();
+  const px = (e.clientX - r.left) * (c.width / Math.max(1, r.width));
+  const py = (e.clientY - r.top) * (c.height / Math.max(1, r.height));
+  for (const b of lastPreds) {
+    if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
+      document.getElementById('wiki-q').value = b.label;
+      lookupWiki();
+      break;
+    }
+  }
+});
+
 async function lookupWiki() {
   const q = (document.getElementById('wiki-q').value || '').trim();
   const out = document.getElementById('wiki-out');
@@ -149,10 +326,9 @@ async function lookupWiki() {
 (() => {
   const c = document.getElementById('kf-demo');
   const ctx = c.getContext('2d');
-  let tx = 260, ty = 120, auto = true, frame = 0;
-  let lagX = 260, lagY = 120, pendingX = 260, pendingY = 120;
-  let kfX = 260, kfY = 120, vx = 0, vy = 0;
-
+  let tx = 260, ty = 115, auto = true, frame = 0;
+  let lagX = 260, lagY = 115, pendingX = 260, pendingY = 115;
+  let kfX = 260, kfY = 115, vx = 0, vy = 0;
   c.addEventListener('mousemove', e => {
     const r = c.getBoundingClientRect();
     tx = (e.clientX - r.left) * (c.width / r.width);
@@ -160,13 +336,12 @@ async function lookupWiki() {
     auto = false;
   });
   c.addEventListener('mouseleave', () => { auto = true; });
-
   function step() {
     frame++;
     if (auto) {
       const t = frame * 0.045;
       tx = 260 + Math.cos(t) * 180;
-      ty = 120 + Math.sin(t * 1.7) * 60;
+      ty = 115 + Math.sin(t * 1.7) * 55;
     }
     if (frame % 10 === 0) { pendingX = tx; pendingY = ty; }
     if (frame % 10 === 4) {
@@ -195,6 +370,9 @@ async function lookupWiki() {
   }
   step();
 })();
+
+// Run initial sample detection automatically once page loads
+window.addEventListener('DOMContentLoaded', () => { detectSamplePhoto(); });
 </script>
 </body>
 </html>
