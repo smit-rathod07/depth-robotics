@@ -29,11 +29,14 @@ from train import EVERYDAY_CLASSES, run_training_pipeline
 class CustomFineTuner:
     """Manages staged review, correction dataset curation, and background YOLO fine-tuning."""
 
-    def __init__(self, base_dir: str, on_model_ready=None):
+    def __init__(self, base_dir: str, on_model_ready=None, lens_engine=None, on_classes_changed=None):
         self.base_dir = base_dir
         self.on_model_ready = on_model_ready
+        self.lens_engine = lens_engine
+        self.on_classes_changed = on_classes_changed
         self.dataset_dir = os.path.join(base_dir, "datasets", "everyday_objects")
         self.yaml_path = os.path.join(self.dataset_dir, "data.yaml")
+        self.classes_json_path = os.path.join(self.dataset_dir, "classes.json")
         self.log_json_path = os.path.join(self.dataset_dir, "correction_log.json")
         self.log_csv_path = os.path.join(self.dataset_dir, "correction_log.csv")
         self.metrics_path = os.path.join(self.dataset_dir, "benchmark_metrics.json")
@@ -44,19 +47,61 @@ class CustomFineTuner:
             os.makedirs(os.path.join(self.dataset_dir, "labels", sub), exist_ok=True)
 
         self.lock = threading.Lock()
-        self.classes: list[str] = list(EVERYDAY_CLASSES)
+        self.classes: list[str] = self._load_classes()
         self.correction_logs: list[dict] = []
         self.staging_frames: dict[str, dict] = {}
+        self.web_learning_active = False
         self.status = {
             "state": "idle",
-            "message": "Grab a frame, review/correct boxes manually, then fine-tune.",
+            "message": "Grab a frame, learn any object from the web, or fine-tune unlimited classes.",
             "epoch": 0,
-            "total_epochs": 25,
+            "total_epochs": 20,
             "has_custom_model": os.path.exists(self.output_weights) or os.path.exists(os.path.join(base_dir, "custom_yolo.pt")),
             "benchmark": self._load_benchmark(),
         }
         self._ensure_yaml()
         self._load_logs()
+
+    def _load_classes(self) -> list[str]:
+        if os.path.exists(self.classes_json_path):
+            try:
+                with open(self.classes_json_path, "r") as f:
+                    arr = json.load(f)
+                if isinstance(arr, list) and arr:
+                    return [str(x).strip().lower() for x in arr if str(x).strip()]
+            except Exception:
+                pass
+        return list(EVERYDAY_CLASSES)
+
+    def _save_classes(self) -> None:
+        with open(self.classes_json_path, "w") as f:
+            json.dump(self.classes, f, indent=2)
+        self._ensure_yaml()
+
+    def add_class(self, name: str) -> dict:
+        clean = str(name).strip().lower()
+        if not clean:
+            return {"ok": False, "classes": list(self.classes)}
+        with self.lock:
+            if clean not in self.classes:
+                self.classes.append(clean)
+                self._save_classes()
+        if self.on_classes_changed:
+            self.on_classes_changed(list(self.classes))
+        return {"ok": True, "added": clean, "cls_id": self.classes.index(clean), "classes": list(self.classes)}
+
+    def learn_topic_from_web(self, topic: str, max_images: int = 6) -> dict:
+        """Fetch real Wikipedia knowledge + Wikimedia images, embed into CLIP memory, and add to dataset."""
+        if self.lens_engine is None:
+            return {"ok": False, "msg": "Google Lens engine unavailable."}
+        res = self.lens_engine.learn_from_internet(
+            topic=topic, dataset_dir=self.dataset_dir, class_list=self.classes, max_images=max_images
+        )
+        with self.lock:
+            self._save_classes()
+        if self.on_classes_changed:
+            self.on_classes_changed(list(self.classes))
+        return res
 
     def _ensure_yaml(self) -> None:
         names_yaml = "\n".join(f"  {i}: {c}" for i, c in enumerate(self.classes))
@@ -138,19 +183,19 @@ class CustomFineTuner:
         cls_map = {c.lower(): i for i, c in enumerate(self.classes)}
         for d in predictions or []:
             lbl = str(d.get("label", "")).lower().strip()
-            # Map common synonyms/COCO aliases smoothly into the 5-class experiment
             alias = {"phone": "cell phone", "smartphone": "cell phone", "iphone": "cell phone"}.get(lbl, lbl)
-            if alias in cls_map:
-                bx1, by1, bx2, by2 = d["box"]
-                proposals.append({
-                    "cls_id": cls_map[alias],
-                    "label": alias,
-                    "confidence": round(float(d.get("confidence", 0.5)), 2),
-                    "x1": int(max(0, min(w - 1, bx1))),
-                    "y1": int(max(0, min(h - 1, by1))),
-                    "x2": int(max(1, min(w, bx2))),
-                    "y2": int(max(1, min(h, by2))),
-                })
+            if not alias or alias in ("photo_or_screen", "clothing"):
+                continue
+            bx1, by1, bx2, by2 = d["box"]
+            proposals.append({
+                "cls_id": cls_map.get(alias, -1),
+                "label": alias,
+                "confidence": round(float(d.get("confidence", 0.5)), 2),
+                "x1": int(max(0, min(w - 1, bx1))),
+                "y1": int(max(0, min(h - 1, by1))),
+                "x2": int(max(1, min(w, bx2))),
+                "y2": int(max(1, min(h, by2))),
+            })
 
         with self.lock:
             self.staging_frames[frame_id] = {
@@ -210,11 +255,15 @@ class CustomFineTuner:
         dst_lbl = os.path.join(self.dataset_dir, "labels", split, lbl_name)
 
         os.replace(meta["path"], dst_img)
+        saved_bgr = cv2.imread(dst_img)
 
         lines = []
         used_labels = []
         for b in boxes or []:
-            cid = int(b.get("cls_id", 0))
+            lbl_override = str(b.get("label", "")).strip().lower()
+            if lbl_override and lbl_override not in self.classes:
+                self.add_class(lbl_override)
+            cid = self.classes.index(lbl_override) if (lbl_override in self.classes) else int(b.get("cls_id", 0))
             if not (0 <= cid < len(self.classes)):
                 continue
             x1 = max(0.0, min(float(w - 1), float(b["x1"])))
@@ -226,7 +275,13 @@ class CustomFineTuner:
             bw = (x2 - x1) / float(w)
             bh = (y2 - y1) / float(h)
             lines.append(f"{cid} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}")
-            used_labels.append(self.classes[cid])
+            cls_name = self.classes[cid]
+            used_labels.append(cls_name)
+            # Instant Google-Lens CLIP visual memory learning from every verified crop!
+            if self.lens_engine is not None and saved_bgr is not None:
+                crop = saved_bgr[int(y1):int(y2), int(x1):int(x2)]
+                if crop.size > 0:
+                    self.lens_engine.add_visual_prototype(cls_name, crop, domain="verified_user")
 
         with open(dst_lbl, "w") as f:
             f.write("\n".join(lines) + ("\n" if lines else ""))

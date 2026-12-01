@@ -27,4 +27,5 @@ face_landmarker.task
 # Custom training data and model outputs
 datasets/
 runs/
+lens_memory/
 *.zip

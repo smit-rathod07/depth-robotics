@@ -23,8 +23,9 @@ SYNONYM_GROUPS = [
     {"spectacles", "eyeglasses", "sunglasses", "glasses", "reading glasses"},
     {"cap", "hat", "baseball cap"},
     {"cup", "mug"},
-    {"earphones", "earbuds", "headphones"},
+    {"earphones", "earbuds", "headphones", "neckband"},
     {"book", "notebook"},
+    {"person", "man", "woman", "boy", "girl", "human", "human body", "researcher"},
     {"laptop", "trackpad"},  # keep separate unless >0.75 overlap
 ]
 
@@ -80,6 +81,7 @@ class FusionDetector:
         self._frame_idx = 0
         self._cached_world_res = None
         self._cached_yoloe_res = None
+        self._cached_oiv7_res = None
 
         coco_path = os.path.join(base_dir, "yolo11m.pt")
         if not os.path.exists(coco_path):
@@ -92,10 +94,20 @@ class FusionDetector:
         self.large_world_path = large_world if os.path.exists(large_world) else small_world
 
         world_path = self.small_world_path if self.speed_mode == "fluent" else self.large_world_path
-        print(f"[Fusion] Loading {os.path.basename(coco_path)} + {os.path.basename(world_path)} + YOLOE-PF 4,585-class ({self.speed_mode} mode on {self.device})...")
+        print(f"[Fusion] Loading {os.path.basename(coco_path)} + {os.path.basename(world_path)} + OpenImages-600 + YOLOE-4585 ({self.speed_mode} mode on {self.device})...")
         self.coco_model = YOLO(coco_path)
         self.world_model = YOLOWorld(world_path)
         self.coco_names_set = {str(v).lower() for v in self.coco_model.names.values()}
+
+        # OpenImages V7 600-class detector (animals, plants, tools, human parts, furniture, instruments)
+        self.oiv7_model: YOLO | None = None
+        oiv7_path = os.path.join(base_dir, "yolov8s-oiv7.pt")
+        if not os.path.exists(oiv7_path):
+            oiv7_path = "yolov8s-oiv7.pt"
+        try:
+            self.oiv7_model = YOLO(oiv7_path)
+        except Exception as e:
+            print(f"[Fusion] OpenImages-600 optional load notice: {e}")
 
         # Prompt-Free YOLOE (4,585 living + non-living categories)
         self.yoloe_model: YOLOE | None = None
@@ -113,6 +125,8 @@ class FusionDetector:
         dummy = np.zeros((384, 384, 3), dtype=np.uint8)
         self.coco_model.predict(dummy, device=self.device, imgsz=384, half=self.use_half, verbose=False)
         self.world_model.predict(dummy, device=self.device, imgsz=384, verbose=False)
+        if self.oiv7_model is not None:
+            self.oiv7_model.predict(dummy, device=self.device, imgsz=384, half=self.use_half, verbose=False)
         if self.yoloe_model is not None:
             self.yoloe_model.predict(dummy, device=self.device, imgsz=384, verbose=False)
 
@@ -126,8 +140,8 @@ class FusionDetector:
                 break
 
         print(
-            f"[Fusion] Ready! Mode={self.speed_mode}, COCO=80, YOLOE-PF={len(self.yoloe_model.names) if self.yoloe_model else 0}, "
-            f"World={len(self.active_world_classes)}"
+            f"[Fusion] Ready! Mode={self.speed_mode}, COCO=80, OIV7={len(self.oiv7_model.names) if self.oiv7_model else 0}, "
+            f"YOLOE={len(self.yoloe_model.names) if self.yoloe_model else 0}, World={len(self.active_world_classes)}"
             + (", Custom=ACTIVE" if self.custom_model else "")
         )
 
@@ -188,8 +202,9 @@ class FusionDetector:
         memory,
         reid_gallery=None,
         run_world: bool | None = None,
+        lens_engine=None,
     ) -> list[dict]:
-        """Run fast fused detection across COCO + staggered Open-Vocab + Custom YOLO."""
+        """Run fast fused detection across COCO + OIV7-600 + YOLOE-4585 + Open-Vocab + Custom + CLIP Lens."""
         floor_conf = min(conf_threshold, 0.18)
         candidates: list[dict] = []
 
@@ -209,6 +224,7 @@ class FusionDetector:
             coco_res = None
             world_res = None
             yoloe_res = None
+            oiv7_res = None
             custom_res = None
 
             if prof in ("universal", "general_only"):
@@ -223,7 +239,20 @@ class FusionDetector:
                 )[0]
 
             if prof == "universal":
-                # Rotate 1 secondary expert per cycle in fluent mode for constant ~60ms cadence
+                # Rotate 1 secondary expert per cycle so MPS latency stays smooth!
+                if self.oiv7_model is not None:
+                    if self._cached_oiv7_res is None or slot == 0 or (self.speed_mode == "precision" and slot == 2):
+                        self._cached_oiv7_res = self.oiv7_model.predict(
+                            bgr_frame,
+                            device=self.device,
+                            conf=max(0.26, conf_threshold),
+                            iou=0.45,
+                            imgsz=384 if self.speed_mode == "fluent" else 448,
+                            half=self.use_half,
+                            verbose=False,
+                        )[0]
+                    oiv7_res = self._cached_oiv7_res
+
                 run_w_now = (run_world is True) or (self._cached_world_res is None) or (
                     (slot == 1) if self.speed_mode == "fluent" else (slot in (1, 3))
                 )
@@ -240,7 +269,7 @@ class FusionDetector:
 
                 if self.yoloe_model is not None:
                     run_oe_now = (self._cached_yoloe_res is None) or (
-                        (slot == 3) if self.speed_mode == "fluent" else (slot == 2)
+                        (slot == 2) if self.speed_mode == "fluent" else (slot in (0, 2))
                     )
                     if run_oe_now:
                         self._cached_yoloe_res = self.yoloe_model.predict(
@@ -264,7 +293,7 @@ class FusionDetector:
                     verbose=False,
                 )[0]
             elif prof == "universal" and self.custom_model is not None:
-                if slot in (0, 2) or self.speed_mode == "precision":
+                if slot == 3 or self.speed_mode == "precision":
                     self._cached_custom_res = self.custom_model.predict(
                         bgr_frame,
                         device=self.device,
@@ -292,6 +321,8 @@ class FusionDetector:
                     box_area = float(max(1, (x2 - x1) * (y2 - y1)))
                     if rl_low in SCENE_NOISE_LABELS or (rl_low != "person" and box_area > 0.70 * frame_area):
                         continue
+                if rl_low in ("man", "woman", "boy", "girl", "human", "human body"):
+                    raw_label = "person"
                 display_label = memory.resolve_label(raw_label)
                 c_val = float(conf)
                 matched_id = None
@@ -317,6 +348,8 @@ class FusionDetector:
 
         collect(custom_res, self.custom_model.names if self.custom_model else {}, "custom", bonus=0.22)
         collect(coco_res, self.coco_model.names, "coco-11m", bonus=0.06)
+        if oiv7_res is not None and self.oiv7_model is not None:
+            collect(oiv7_res, self.oiv7_model.names, "oiv7-600", bonus=0.03)
         collect(world_res, self.world_model.names, "world-s" if self.speed_mode == "fluent" else "world-l", bonus=0.02)
         if yoloe_res is not None and self.yoloe_model is not None:
             collect(yoloe_res, self.yoloe_model.names, "yoloe-4585", bonus=0.0)
@@ -327,5 +360,21 @@ class FusionDetector:
             if any(_same_semantic_group(cand["label"], k["label"]) and _box_iou(cand["box"], k["box"]) > 0.45 for k in fused):
                 continue
             cand.pop("rank_score", None)
+            # Instant Google-Lens CLIP vector refinement on learned custom/web concepts
+            if (
+                lens_engine is not None
+                and getattr(lens_engine, "ready", False)
+                and cand["label"].lower() != "person"
+                and len(getattr(lens_engine, "proto_labels", [])) > 0
+                and cand["confidence"] < 0.78
+            ):
+                bx1, by1, bx2, by2 = cand["box"]
+                crop = bgr_frame[max(0, by1):max(1, by2), max(0, bx1):max(1, bx2)]
+                if crop.size > 0 and min(crop.shape[:2]) >= 28:
+                    matches = lens_engine.match_visual_memory(crop, top_k=1)
+                    if matches and matches[0]["similarity"] >= 0.85:
+                        cand["label"] = matches[0]["label"]
+                        cand["confidence"] = min(0.99, max(cand["confidence"], matches[0]["similarity"]))
+                        cand["source"] = "lens-clip"
             fused.append(cand)
         return fused

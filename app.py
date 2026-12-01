@@ -27,6 +27,7 @@ import numpy as np
 from custom_trainer import CustomFineTuner
 from detector_fusion import FusionDetector
 from flow_reid import OpticalFlowTracker, VisualReIDGallery
+from google_lens_engine import GoogleLensEngine
 from liveness_filter import LivenessVerifier
 from memory_brain import OllamaBrain, SpatialMemory
 from pose_expressions import HumanPoseAndExpressions, draw_pose_and_face_overlay
@@ -61,6 +62,7 @@ SERVER_BOOT_ID = str(int(time.time()))
 
 # ─── Shared Runtime State & Engines ──────────────────────────────────────────
 memory = SpatialMemory(MEMORY_FILE)
+lens_engine: GoogleLensEngine | None = None
 fusion_detector: FusionDetector | None = None
 fine_tuner: CustomFineTuner | None = None
 depth_est: DepthEstimator | None = None
@@ -279,6 +281,7 @@ HTML_TEMPLATE = r"""
             <h1>ROBOT VISION & AUTONOMOUS AGENT</h1>
             <div class="main-tabs">
                 <button class="mtab-btn active" id="tab-v" onclick="switchMainTab('vision')">👁️ Vision Pro</button>
+                <button class="mtab-btn" id="tab-l" onclick="switchMainTab('lens')">🔍 Google Lens</button>
                 <button class="mtab-btn" id="tab-t" onclick="switchMainTab('train')">🎓 Train & Correct</button>
                 <button class="mtab-btn" id="tab-m" onclick="switchMainTab('math')">🧮 CV Math</button>
                 <button class="mtab-btn" id="tab-s" onclick="switchMainTab('slam')">🗺️ 2D SLAM & Map</button>
@@ -314,8 +317,49 @@ HTML_TEMPLATE = r"""
         <div class="display-panel">
             <!-- 1. Live Vision Canvas -->
             <div id="vision-container" style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;position:relative;">
-                <canvas id="vcanvas"></canvas>
+                <canvas id="vcanvas" title="Click any object box to inspect with Google Lens"></canvas>
+                <button onclick="runLensScan(null)" style="position:absolute;top:14px;right:18px;background:rgba(14,165,233,0.9);border:1px solid #38bdf8;font-size:11px;padding:5px 10px;">🔍 Lens Scan Scene</button>
                 <div id="stream-status" style="position:absolute;bottom:20px;right:22px;background:rgba(15,23,42,0.9);color:#94a3b8;padding:6px 14px;border-radius:999px;font-size:11px;border:1px solid #334155;">Connecting camera…</div>
+            </div>
+
+            <!-- 1b. Google Lens Universal Visual & Web Intelligence Panel -->
+            <div id="lens-container" style="display:none;width:100%;height:100%;flex-direction:column;gap:12px;padding:16px;overflow-y:auto;background:#0a0d18;">
+                <div style="background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                    <div>
+                        <h3 style="font-size:14px;color:#38bdf8;">🔍 Google Lens Engine (CLIP 512D + Qwen3-VL OCR + Live Internet)</h3>
+                        <div style="font-size:10px;color:#94a3b8;">Identifies any living or non-living object, reads text/brands, and learns new concepts directly from Wikipedia & Wikimedia</div>
+                    </div>
+                    <div style="display:flex;gap:8px;">
+                        <button onclick="runLensScan(null)">🔍 Scan Full Scene</button>
+                        <button class="sec" onclick="runLensScan('center')">🎯 Scan Center</button>
+                    </div>
+                </div>
+
+                <div style="display:flex;gap:12px;flex-wrap:wrap;">
+                    <div style="flex:1;min-width:260px;background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;">
+                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">🤖 Multimodal Recognition & OCR</h4>
+                        <div id="lens-vlm-box" style="font-size:11px;color:#94a3b8;line-height:1.5;">Click "Scan Full Scene" or click any object in Vision Pro.</div>
+                    </div>
+                    <div style="flex:1;min-width:260px;background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;">
+                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">🌐 Wikipedia & Web Knowledge Card</h4>
+                        <div id="lens-wiki-box" style="font-size:11px;color:#94a3b8;line-height:1.5;">No encyclopedia lookup yet.</div>
+                    </div>
+                </div>
+
+                <div style="display:flex;gap:12px;flex-wrap:wrap;">
+                    <div style="flex:1;min-width:260px;background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;">
+                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">🧬 CLIP Visual Memory & Living/Non-Living Scores</h4>
+                        <div id="lens-clip-box" style="font-size:11px;color:#94a3b8;">Ready.</div>
+                    </div>
+                    <div style="flex:1;min-width:260px;background:#13172c;border:1px solid #283156;border-radius:10px;padding:12px;">
+                        <h4 style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">🌍 Auto-Learn Any Concept from the Internet</h4>
+                        <div style="display:flex;gap:6px;margin-bottom:6px;">
+                            <input type="text" id="lens-web-topic" placeholder="Type anything: arduino, golden retriever, mango, chair…" style="flex:1;font-size:11px;">
+                            <button onclick="learnFromWeb()" id="lens-web-btn" style="background:#16a34a;">🌐 Learn from Web</button>
+                        </div>
+                        <div id="lens-web-status" style="font-size:10px;color:#94a3b8;">Downloads real Wikimedia photos, filters with CLIP, embeds vectors, and expands YOLO classes!</div>
+                    </div>
+                </div>
             </div>
 
             <!-- 2. SLAM Metric Occupancy Grid Map Canvas -->
@@ -427,11 +471,9 @@ HTML_TEMPLATE = r"""
                             <span style="font-size:11px;color:#94a3b8;">Draw Class:</span>
                             <select id="tc-class" style="background:#0d101d;color:#e2e8f0;border:1px solid #2d3861;border-radius:6px;padding:4px 8px;font-size:11px;">
                                 <option value="0">0: keyboard</option>
-                                <option value="1">1: mouse</option>
-                                <option value="2">2: bottle</option>
-                                <option value="3">3: laptop</option>
-                                <option value="4">4: cell phone</option>
                             </select>
+                            <input type="text" id="tc-new-cls" placeholder="+ Any new class (unlimited)…" style="width:155px;font-size:11px;">
+                            <button onclick="addUnlimitedClass()" class="sec">+ Class</button>
                             <span style="font-size:11px;color:#94a3b8;">Condition:</span>
                             <select id="tc-cond" style="background:#0d101d;color:#e2e8f0;border:1px solid #2d3861;border-radius:6px;padding:4px 8px;font-size:11px;">
                                 <option value="angle">Different Angle</option>
@@ -594,12 +636,13 @@ HTML_TEMPLATE = r"""
 
         function switchMainTab(tab) {
             currentMainTab = tab;
-            ['v', 't', 'm', 's', 'r', 'h'].forEach(k => {
+            ['v', 'l', 't', 'm', 's', 'r', 'h'].forEach(k => {
                 const b = document.getElementById('tab-' + k);
                 if (b) b.className = 'mtab-btn' + ((tab[0] === k) ? ' active' : '');
             });
 
             document.getElementById('vision-container').style.display = (tab === 'vision') ? 'flex' : 'none';
+            document.getElementById('lens-container').style.display = (tab === 'lens') ? 'flex' : 'none';
             document.getElementById('train-container').style.display = (tab === 'train') ? 'flex' : 'none';
             document.getElementById('math-container').style.display = (tab === 'math') ? 'flex' : 'none';
             document.getElementById('slam-container').style.display = (tab === 'slam') ? 'flex' : 'none';
@@ -793,6 +836,7 @@ HTML_TEMPLATE = r"""
                 document.getElementById('ms-d').textContent =
                     'YOLO ' + d.yolo_ms.toFixed(0) + 'ms | Flow ' + flowMs.toFixed(1) + 'ms | Depth ' + d.depth_ms.toFixed(0) + 'ms';
                 document.getElementById('obj-count').textContent = d.detections.length + ' live';
+                latestTrackedCache = d.detections || [];
                 if (d.speed_mode) syncSpeedBtn(d.speed_mode);
                 if (d.detector_profile) syncProfileBtn(d.detector_profile);
 
@@ -903,14 +947,45 @@ HTML_TEMPLATE = r"""
             } catch (e) {}
         }
 
-        // ── Active Correction Loop & Annotation Canvas Logic ─────────────────
-        const TC_CLASSES = ['keyboard', 'mouse', 'bottle', 'laptop', 'cell phone'];
-        const TC_COLORS = ['#38bdf8', '#f59e0b', '#4ade80', '#c084fc', '#f43f5e'];
+        // ── Active Correction Loop & Unlimited Annotation Canvas Logic ───────
+        let TC_CLASSES = ['keyboard', 'mouse', 'bottle', 'laptop', 'cell phone'];
+        const TC_COLORS = ['#38bdf8', '#f59e0b', '#4ade80', '#c084fc', '#f43f5e', '#2dd4bf', '#fb923c', '#a78bfa'];
+        let latestTrackedCache = [];
         let tcStagedId = null;
         let tcImg = null;
         let tcImgW = 1280, tcImgH = 720;
         let tcBoxes = []; // [{cls_id, label, x1, y1, x2, y2, source}]
         let tcDragging = null;
+
+        function syncClassDropdown(classesArr) {
+            if (!Array.isArray(classesArr) || !classesArr.length) return;
+            const prev = document.getElementById('tc-class').value;
+            TC_CLASSES = classesArr.slice();
+            const sel = document.getElementById('tc-class');
+            sel.innerHTML = TC_CLASSES.map((c, idx) => '<option value="' + idx + '">' + idx + ': ' + c + '</option>').join('');
+            if (prev && parseInt(prev) < TC_CLASSES.length) sel.value = prev;
+        }
+
+        async function addUnlimitedClass() {
+            const inp = document.getElementById('tc-new-cls');
+            const v = (inp.value || '').trim();
+            if (!v) return;
+            const r = await fetch('/api/train/add_class', {
+                method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({class: v})
+            });
+            const res = await r.json();
+            if (res.ok) {
+                inp.value = '';
+                syncClassDropdown(res.classes);
+                document.getElementById('tc-class').value = String(res.cls_id);
+                refreshTrainTab();
+            }
+        }
+
+        function boxDisplayName(b) {
+            if (b.cls_id >= 0 && b.cls_id < TC_CLASSES.length) return TC_CLASSES[b.cls_id];
+            return b.label || 'object';
+        }
 
         function renderTrainCanvas() {
             const cvs = document.getElementById('train-canvas');
@@ -922,13 +997,14 @@ HTML_TEMPLATE = r"""
             const sy = cvs.height / Math.max(1, tcImgH);
 
             tcBoxes.forEach((b, idx) => {
-                const col = TC_COLORS[b.cls_id % TC_COLORS.length];
+                const ci = Math.max(0, b.cls_id);
+                const col = TC_COLORS[ci % TC_COLORS.length];
                 const rx = b.x1 * sx, ry = b.y1 * sy, rw = (b.x2 - b.x1) * sx, rh = (b.y2 - b.y1) * sy;
                 ctx.strokeStyle = col;
                 ctx.lineWidth = 2;
                 ctx.strokeRect(rx, ry, rw, rh);
                 ctx.fillStyle = col;
-                const tag = '#' + (idx + 1) + ' ' + TC_CLASSES[b.cls_id] + (b.source ? ' (' + b.source + ')' : '');
+                const tag = '#' + (idx + 1) + ' ' + boxDisplayName(b) + (b.source ? ' (' + b.source + ')' : '');
                 ctx.fillRect(rx, Math.max(0, ry - 16), Math.min(cvs.width - rx, tag.length * 6.5 + 8), 16);
                 ctx.fillStyle = '#090b12';
                 ctx.font = 'bold 10px sans-serif';
@@ -956,9 +1032,10 @@ HTML_TEMPLATE = r"""
                 return;
             }
             el.innerHTML = tcBoxes.map((b, i) => {
-                const col = TC_COLORS[b.cls_id % TC_COLORS.length];
+                const ci = Math.max(0, b.cls_id);
+                const col = TC_COLORS[ci % TC_COLORS.length];
                 return '<span style="background:#0d101d;border:1px solid ' + col + ';padding:2px 7px;border-radius:6px;display:inline-flex;gap:5px;align-items:center;">' +
-                    '<a href="#" onclick="cycleBoxClass(' + i + ');return false;" style="color:' + col + ';text-decoration:none;font-weight:700;" title="Click to change class">#' + (i + 1) + ' ' + TC_CLASSES[b.cls_id] + '</a>' +
+                    '<a href="#" onclick="cycleBoxClass(' + i + ');return false;" style="color:' + col + ';text-decoration:none;font-weight:700;" title="Click to change class">#' + (i + 1) + ' ' + boxDisplayName(b) + '</a>' +
                     '<a href="#" onclick="removeBox(' + i + ');return false;" style="color:#f87171;text-decoration:none;">×</a>' +
                     '</span>';
             }).join('');
@@ -966,7 +1043,8 @@ HTML_TEMPLATE = r"""
 
         function cycleBoxClass(idx) {
             if (!tcBoxes[idx]) return;
-            tcBoxes[idx].cls_id = (tcBoxes[idx].cls_id + 1) % TC_CLASSES.length;
+            const cur = tcBoxes[idx].cls_id >= 0 ? tcBoxes[idx].cls_id : -1;
+            tcBoxes[idx].cls_id = (cur + 1) % TC_CLASSES.length;
             tcBoxes[idx].label = TC_CLASSES[tcBoxes[idx].cls_id];
             tcBoxes[idx].source = 'human';
             renderTrainCanvas();
@@ -975,6 +1053,96 @@ HTML_TEMPLATE = r"""
         function removeBox(idx) {
             tcBoxes.splice(idx, 1);
             renderTrainCanvas();
+        }
+
+        // Click any object on live Vision Pro canvas -> Google Lens deep inspection!
+        (function bindVisionLensClick() {
+            const vc = document.getElementById('vcanvas');
+            if (!vc) return;
+            vc.style.cursor = 'pointer';
+            vc.addEventListener('click', e => {
+                const r = vc.getBoundingClientRect();
+                const px = (e.clientX - r.left) * (vc.width / Math.max(1, r.width));
+                const py = (e.clientY - r.top) * (vc.height / Math.max(1, r.height));
+                let hitBox = null;
+                for (const d of latestTrackedCache) {
+                    const b = d.box || [];
+                    if (b.length === 4 && px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]) {
+                        hitBox = b;
+                        break;
+                    }
+                }
+                if (!hitBox) {
+                    const hw = Math.round(vc.width * 0.2), hh = Math.round(vc.height * 0.25);
+                    hitBox = [Math.max(0, Math.round(px - hw)), Math.max(0, Math.round(py - hh)),
+                              Math.min(vc.width, Math.round(px + hw)), Math.min(vc.height, Math.round(py + hh))];
+                }
+                switchMainTab('lens');
+                runLensScan(hitBox);
+            });
+        })();
+
+        async function runLensScan(box) {
+            document.getElementById('lens-vlm-box').innerHTML = '<span style="color:#38bdf8;">Scanning with CLIP + Qwen3-VL + Wikipedia…</span>';
+            const r = await fetch('/api/lens/scan', {
+                method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({box: box})
+            });
+            const res = await r.json();
+            if (!res.ok) {
+                document.getElementById('lens-vlm-box').textContent = res.msg || 'Scan failed.';
+                return;
+            }
+            const v = res.vlm;
+            if (v) {
+                const isLiv = String(v.living_or_nonliving || '').toLowerCase().includes('living') && !String(v.living_or_nonliving || '').toLowerCase().includes('non');
+                const pill = isLiv ? '<span class="liveness-live">LIVING</span>' : '<span class="metric-pill">NON-LIVING</span>';
+                document.getElementById('lens-vlm-box').innerHTML =
+                    '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;"><b style="font-size:14px;color:#f1f5f9;">' + (v.object_name || res.query) + '</b>' + pill + ' <span class="badge b-purple">' + (v.category || '') + '</span></div>' +
+                    '<div><b>OCR / Visible Text:</b> <span style="color:#fbbf24;">' + (v.visible_text_ocr || 'none') + '</span></div>' +
+                    '<div><b>Structure & Material:</b> ' + (v.structure_and_material || '—') + '</div>' +
+                    '<div style="margin-top:4px;color:#cbd5e1;">' + (v.summary || '') + '</div>';
+            } else {
+                document.getElementById('lens-vlm-box').innerHTML = '<b>Top Identification:</b> ' + res.query + ' (Qwen3-VL busy/offline; CLIP + Wiki active)';
+            }
+
+            const w = res.wikipedia;
+            if (w && w.extract) {
+                document.getElementById('lens-wiki-box').innerHTML =
+                    '<div style="margin-bottom:4px;"><b style="color:#f1f5f9;">' + w.title + '</b> <span class="badge b-blue">' + (w.living_status || '') + '</span></div>' +
+                    '<div style="color:#cbd5e1;">' + w.extract + '</div>' +
+                    (w.url ? '<div style="margin-top:4px;"><a href="' + w.url + '" target="_blank" style="color:#38bdf8;">Open Wikipedia →</a></div>' : '');
+            } else {
+                document.getElementById('lens-wiki-box').textContent = 'No matching Wikipedia page found for "' + res.query + '".';
+            }
+
+            const mem = res.memory_matches || [];
+            const tax = res.taxonomy_matches || [];
+            document.getElementById('lens-clip-box').innerHTML =
+                '<div style="margin-bottom:5px;color:#38bdf8;">Vector DB: ' + (res.total_visual_vectors || 0) + ' embeddings across ' + (res.total_concepts || 0) + ' concepts</div>' +
+                (mem.length ? '<div style="margin-bottom:5px;"><b>Learned Memory:</b> ' + mem.map(m => m.label + ' (' + Math.round(m.similarity * 100) + '%)').join(' · ') + '</div>' : '') +
+                '<div><b>CLIP Zero-Shot Taxonomy:</b><br>' + tax.map(t =>
+                    '<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 6px;border-radius:4px;background:#0d101d;border:1px solid #222b46;">' +
+                    t.concept + ' <b>' + Math.round(t.prob * 100) + '%</b> [' + (t.is_living ? 'LIVING' : 'NON-LIVING') + ']</span>'
+                ).join('') + '</div>';
+        }
+
+        async function learnFromWeb() {
+            const inp = document.getElementById('lens-web-topic');
+            const topic = (inp.value || '').trim();
+            if (!topic) return;
+            const st = document.getElementById('lens-web-status');
+            st.innerHTML = '<span style="color:#38bdf8;">Crawling Wikipedia + Wikimedia Commons + CLIP verifying "' + topic + '"…</span>';
+            const r = await fetch('/api/lens/learn_web', {
+                method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({topic: topic, max_images: 6})
+            });
+            const res = await r.json();
+            if (res.ok) {
+                inp.value = '';
+                st.innerHTML = '<span style="color:#4ade80;">Learned <b>' + res.wiki_title + '</b> [' + res.living_status + '] — ' +
+                    res.images_learned + ' web images verified & added to dataset + ' + res.vectors_embedded + ' CLIP vectors!</span>';
+            } else {
+                st.textContent = res.msg || 'Web learning failed.';
+            }
         }
 
         (function bindTrainCanvas() {
@@ -1072,6 +1240,7 @@ HTML_TEMPLATE = r"""
             try {
                 const r = await fetch('/api/train/status', {cache:'no-store'});
                 const t = await r.json();
+                if (t.classes) syncClassDropdown(t.classes);
                 const sp = t.splits || {};
                 document.getElementById('tc-total-badge').textContent = (t.total_images || 0) + ' imgs';
                 document.getElementById('tc-n-train').textContent = sp.train || 0;
@@ -1448,9 +1617,50 @@ def api_train_start():
     return jsonify(fine_tuner.start_training(epochs=epochs, base_weights=base_weights))
 
 
+@app.route("/api/train/add_class", methods=["POST"])
+def api_train_add_class():
+    if fine_tuner is None:
+        return jsonify({"ok": False, "msg": "Trainer not initialized"})
+    data = flask_request.get_json(silent=True) or {}
+    return jsonify(fine_tuner.add_class(str(data.get("class", ""))))
+
+
+@app.route("/api/lens/status")
+def api_lens_status():
+    if lens_engine is None:
+        return jsonify({"clip_ready": False, "total_visual_vectors": 0, "total_concepts": 0})
+    return jsonify(lens_engine.get_summary())
+
+
+@app.route("/api/lens/scan", methods=["POST"])
+def api_lens_scan():
+    if lens_engine is None:
+        return jsonify({"ok": False, "msg": "Google Lens engine initializing…"})
+    data = flask_request.get_json(silent=True) or {}
+    box = data.get("box")
+    with state_lock:
+        raw = latest_raw_frame.copy() if latest_raw_frame is not None else None
+    if raw is None:
+        return jsonify({"ok": False, "msg": "No live frame available yet"})
+    if box == "center":
+        h, w = raw.shape[:2]
+        box = [int(w * 0.25), int(h * 0.18), int(w * 0.75), int(h * 0.82)]
+    return jsonify(lens_engine.lens_inspect(raw, box=box, use_vlm=True))
+
+
+@app.route("/api/lens/learn_web", methods=["POST"])
+def api_lens_learn_web():
+    if fine_tuner is None or lens_engine is None:
+        return jsonify({"ok": False, "msg": "System initializing…"})
+    data = flask_request.get_json(silent=True) or {}
+    topic = str(data.get("topic", "")).strip()
+    max_imgs = max(2, min(12, int(data.get("max_images", 6))))
+    return jsonify(fine_tuner.learn_topic_from_web(topic, max_images=max_imgs))
+
+
 # ─── Ultra-Smooth Asynchronous Vision & Robotics Architecture ────────────────
 def main():
-    global fusion_detector, fine_tuner, depth_est, pose_expr, flow_tracker, reid_gallery, tracker
+    global fusion_detector, fine_tuner, lens_engine, depth_est, pose_expr, flow_tracker, reid_gallery, tracker
     global latest_raw_frame, latest_rgb_frame, latest_depth_vis, latest_depth_map, latest_jpeg_bytes
     global latest_tracked, latest_safety, latest_flow_info
     global fps_value, ai_hz_val, yolo_ms_val, depth_ms_val, pose_ms_val, flow_ms_val, running
@@ -1476,6 +1686,7 @@ def main():
     print("\n  🌐 Web Console Ready Instantly: http://localhost:5050\n")
 
     device = "mps"
+    lens_engine = GoogleLensEngine(base_dir=BASE_DIR, device=device)
     fusion_detector = FusionDetector(
         base_dir=BASE_DIR,
         initial_custom_classes=memory.get_classes(),
@@ -1483,7 +1694,12 @@ def main():
         device=device,
         speed_mode=speed_mode,
     )
-    fine_tuner = CustomFineTuner(base_dir=BASE_DIR, on_model_ready=on_custom_model_trained)
+    fine_tuner = CustomFineTuner(
+        base_dir=BASE_DIR,
+        on_model_ready=on_custom_model_trained,
+        lens_engine=lens_engine,
+        on_classes_changed=queue_classes_update,
+    )
     depth_est = DepthEstimator(device=device)
     pose_expr = HumanPoseAndExpressions(BASE_DIR, device=device)
     flow_tracker = OpticalFlowTracker(flow_width=640, max_corners=120)
@@ -1575,7 +1791,7 @@ def main():
                         processed_pose_data["faces"] = pf.get("faces", [])
                 pose_ms_val = (time.time() - tp0) * 1000.0
 
-            # 3. Triple-Fused Detection (COCO FP16 every cycle; YOLO-World staggered in fluent mode)
+            # 3. Universal 5-Way Fused Detection + CLIP Lens Vector Memory
             ty0 = time.time()
             run_world_now = (ai_frame_idx % 3 == 0) if is_fluent else True
             raw_dets = fusion_detector.detect(
@@ -1584,6 +1800,7 @@ def main():
                 memory=memory,
                 reid_gallery=reid_gallery,
                 run_world=run_world_now,
+                lens_engine=lens_engine,
             )
             yolo_ms_val = (time.time() - ty0) * 1000.0
 
