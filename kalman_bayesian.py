@@ -41,10 +41,13 @@ class KalmanBoxFilter:
         self.H[:4, :4] = np.eye(4, dtype=np.float64)
         self.I8 = np.eye(8, dtype=np.float64)
 
-        # Log-odds Bayesian belief state
-        self.log_odds = max(-1.5, min(2.0, _logit(initial_conf) * 0.7))
+        # Calibrated Bayesian prior: valid YOLO hits (>=0.22) start near neutral (~0.50)
+        # and require either conf >= 0.36 or 2 hits to confirm (prevents 1-frame noise while
+        # preserving real small/angled 0.25-0.45 objects).
+        p_init = min(0.98, 0.44 + max(0.0, float(initial_conf) - 0.18) * 0.72)
+        self.log_odds = max(-1.5, min(2.2, _logit(p_init)))
         self.hits = 1
-        self.confirmed = initial_conf >= 0.42
+        self.confirmed = initial_conf >= 0.36
 
     @staticmethod
     def _xyxy_to_cwh(box: list[int] | list[float]) -> tuple[float, float, float, float]:
@@ -140,11 +143,12 @@ class KalmanBoxFilter:
         # Joseph stabilized covariance update
         self.P = I_KH @ self.P @ I_KH.T + K @ R @ K.T
 
-        # Bayesian log-odds evidence accumulation
-        llr = _logit(c_clamped)
+        # Bayesian log-odds evidence accumulation: detections >=0.20 above detector floor add positive LLR
+        p_obs = min(0.98, 0.54 + max(0.0, c_clamped - 0.18) * 0.65)
+        llr = _logit(p_obs)
         self.log_odds = max(-3.5, min(4.2, self.log_odds * 0.82 + llr * 0.65))
         self.hits += 1
-        if self.hits >= 2 or c_clamped >= 0.42:
+        if self.hits >= 2 or c_clamped >= 0.36:
             self.confirmed = True
 
         return self.get_belief_prob()

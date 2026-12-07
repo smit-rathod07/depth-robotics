@@ -287,6 +287,10 @@
         <div class="sidebar">
             <div class="section">
                 <h2>⚙️ Detection &amp; Living Filter <span class="badge b-green" style="margin-left:auto;">DUAL MODEL ON</span></h2>
+                <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;font-size:10px;color:#94a3b8;">
+                    <span class="badge b-purple" id="learned-badge">🧠 0 Trained Concepts</span>
+                    <span style="margin-left:auto;">Live 1024-D Neural Memory</span>
+                </div>
                 <div class="row">
                     <span style="font-size:11px;color:#94a3b8;">Confidence:</span>
                     <input type="range" id="cslider" min="15" max="85" value="22" step="5">
@@ -316,20 +320,72 @@
     </div>
 
 <script>
-const LIVING_HINTS = new Set(['person', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe', 'potted plant', 'tabby', 'retriever', 'terrier', 'spaniel', 'poodle', 'macaw', 'daisy', 'rose', 'flower', 'plant']);
+const LIVING_HINTS = new Set(['person', 'human', 'face', 'man', 'woman', 'child', 'boy', 'girl', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe', 'fish', 'goldfish', 'shark', 'butterfly', 'bee', 'insect', 'potted plant', 'houseplant', 'tabby', 'retriever', 'terrier', 'spaniel', 'poodle', 'macaw', 'daisy', 'rose', 'sunflower', 'flower', 'plant', 'tree', 'leaf', 'animal', 'creature']);
 let currentTab = 'vision', viewMode = 'rgb', showFlow = true, useKalman = true, useMnet1K = true;
 let confThresh = 0.22;
 let cocoModel = null, mobilenetModel = null;
 let wbStream = null, isWebcam = false, activeSourceEl = null;
 let kfTracks = {}, nextTrackId = 1;
 let spatialMemory = JSON.parse(localStorage.getItem('cv_spatial_mem_v2') || '{}');
+let learnedProtos = JSON.parse(localStorage.getItem('cv_learned_protos_v1') || '[]');
 let groqKey = localStorage.getItem('cv_groq_key') || '';
-let tcClasses = ['keyboard', 'mouse', 'bottle', 'laptop', 'cell phone', 'monitor', 'book', 'person', 'cat'];
+let tcClasses = ['person', 'human face', 'keyboard', 'mouse', 'bottle', 'laptop', 'cell phone', 'monitor', 'book', 'eyeglasses', 'wristwatch', 'headphones', 'coffee mug', 'arduino', 'cat', 'dog', 'houseplant'];
 let tcColors = ['#38bdf8', '#f59e0b', '#4ade80', '#c084fc', '#f43f5e', '#2dd4bf'];
 let tcBoxes = [], tcSnapImg = null, tcImgW = 640, tcImgH = 420, tcLogs = [];
 let offCanvas = document.createElement('canvas');
 let offCtx = offCanvas.getContext('2d');
-let webcamTick = 0, lastCenter1K = null;
+let webcamTick = 0, lastCenter1K = null, lastWebcamPreds = [], aiBusy = false;
+
+function syncLearnedBadge() {
+    const b = document.getElementById('learned-badge');
+    if (b) {
+        const uniq = new Set(learnedProtos.map(p => p.label));
+        b.textContent = '🧠 ' + uniq.size + ' Trained Concepts (' + learnedProtos.length + ' vecs)';
+    }
+}
+
+function l2Norm(arr) {
+    let s = 0;
+    for (let i = 0; i < arr.length; i++) s += arr[i] * arr[i];
+    const inv = 1.0 / Math.max(1e-8, Math.sqrt(s));
+    const out = new Array(arr.length);
+    for (let i = 0; i < arr.length; i++) out[i] = arr[i] * inv;
+    return out;
+}
+
+async function extractEmbedding1024(sourceEl, sx, sy, sw, sh) {
+    if (!mobilenetModel) return null;
+    try {
+        offCanvas.width = 224; offCanvas.height = 224;
+        offCtx.drawImage(sourceEl, sx, sy, Math.max(16, sw), Math.max(16, sh), 0, 0, 224, 224);
+        const emb = mobilenetModel.infer(offCanvas, true);
+        const data = await emb.data();
+        emb.dispose();
+        return l2Norm(data);
+    } catch (e) { return null; }
+}
+
+function matchLearnedEmbedding(vec) {
+    if (!vec || !learnedProtos.length) return null;
+    let bestLbl = '', bestSim = 0, bestLiv = false;
+    for (const p of learnedProtos) {
+        let dot = 0;
+        for (let i = 0; i < vec.length && i < p.vec.length; i++) dot += vec[i] * p.vec[i];
+        if (dot > bestSim) { bestSim = dot; bestLbl = p.label; bestLiv = !!p.isLiving; }
+    }
+    return bestSim >= 0.68 ? {label: bestLbl, prob: Math.min(0.99, bestSim), isLiving: bestLiv} : null;
+}
+
+async function trainEmbeddingFromCrop(label, sourceEl, sx, sy, sw, sh, isLivingFlag) {
+    await ensureModels();
+    const vec = await extractEmbedding1024(sourceEl, sx, sy, sw, sh);
+    if (!vec) return false;
+    learnedProtos.push({label: label.toLowerCase(), vec, isLiving: isLivingFlag ?? isLivingLabel(label)});
+    if (learnedProtos.length > 180) learnedProtos = learnedProtos.slice(-180);
+    try { localStorage.setItem('cv_learned_protos_v1', JSON.stringify(learnedProtos)); } catch (e) {}
+    syncLearnedBadge();
+    return true;
+}
 
 function syncGroqBtn() {
     const b1 = document.getElementById('groq-btn');
@@ -402,8 +458,15 @@ async function classifyCrop1K(sourceEl, sxBox, syBox, swBox, shBox) {
     try {
         offCanvas.width = 224; offCanvas.height = 224;
         offCtx.drawImage(sourceEl, sxBox, syBox, Math.max(12, swBox), Math.max(12, shBox), 0, 0, 224, 224);
+        if (learnedProtos.length) {
+            const emb = mobilenetModel.infer(offCanvas, true);
+            const data = await emb.data();
+            emb.dispose();
+            const hit = matchLearnedEmbedding(l2Norm(data));
+            if (hit) return {label: hit.label, prob: hit.prob, learned: true};
+        }
         const cls = await mobilenetModel.classify(offCanvas, 1);
-        if (cls && cls[0] && cls[0].probability >= 0.18) {
+        if (cls && cls[0] && cls[0].probability >= 0.16) {
             return {label: cls[0].className.split(',')[0].trim(), prob: cls[0].probability};
         }
     } catch (e) {}
@@ -551,17 +614,29 @@ function renderFrameAndOverlay(sourceEl, preds, latencyMs, fpsVal) {
 async function runStaticDetect(img) {
     await ensureModels();
     const t0 = performance.now();
-    const preds = await cocoModel.detect(img, 20, confThresh);
+    const preds = await cocoModel.detect(img, 24, Math.max(0.15, confThresh));
     const sw = img.naturalWidth || img.width || 640, sh = img.naturalHeight || img.height || 420;
     if (useMnet1K && mobilenetModel) {
-        for (const p of preds.slice(0, 6)) {
+        for (const p of preds.slice(0, 8)) {
             const c1k = await classifyCrop1K(img, p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3]);
-            if (c1k) p.fine = c1k.label;
+            if (c1k) {
+                p.fine = c1k.label;
+                if (c1k.learned) { p.class = c1k.label; p.score = Math.max(p.score, c1k.prob); }
+            }
         }
-        // Fallback center-lens box if COCO-SSD found 0 objects (e.g. non-COCO objects like Arduino, watch, pen)
-        if (!preds.length) {
-            const cCenter = await classifyCrop1K(img, sw * 0.15, sh * 0.12, sw * 0.70, sh * 0.76);
-            if (cCenter) preds.push({class: cCenter.label, score: cCenter.prob, bbox: [sw * 0.18, sh * 0.14, sw * 0.64, sh * 0.72]});
+        // Center + quadrant open-world lens fallback when COCO finds <=1 object
+        if (preds.length <= 1) {
+            const regions = [
+                [sw * 0.18, sh * 0.15, sw * 0.64, sh * 0.70],
+                [sw * 0.04, sh * 0.08, sw * 0.45, sh * 0.80],
+                [sw * 0.50, sh * 0.08, sw * 0.45, sh * 0.80],
+            ];
+            for (const [rx, ry, rw, rh] of regions) {
+                const c1k = await classifyCrop1K(img, rx, ry, rw, rh);
+                if (c1k && (c1k.learned || c1k.prob >= 0.24) && !preds.some(p => p.class.toLowerCase() === c1k.label.toLowerCase())) {
+                    preds.push({class: c1k.label, score: c1k.prob, bbox: [rx, ry, rw, rh], fine: c1k.learned ? 'trained memory' : ''});
+                }
+            }
         }
     }
     renderFrameAndOverlay(img, preds, performance.now() - t0, 30.0);
@@ -601,31 +676,47 @@ async function startLiveWebcam() {
         activeSourceEl = video;
         document.getElementById('tab-cam').className = 'tab-btn active';
         document.getElementById('tab-demo').className = 'tab-btn';
-        let lastT = performance.now();
-        async function loop() {
-            if (!isWebcam) return;
-            if (video.readyState >= 2) {
+        let lastT = performance.now(), lastAiMs = 0;
+        lastWebcamPreds = []; aiBusy = false;
+        async function runWebcamAi() {
+            if (!isWebcam || aiBusy || video.readyState < 2) return;
+            aiBusy = true;
+            try {
                 webcamTick++;
                 const t0 = performance.now();
-                const preds = await cocoModel.detect(video, 16, confThresh);
-                if (useMnet1K && mobilenetModel && (webcamTick % 4 === 1)) {
-                    const vw = video.videoWidth, vh = video.videoHeight;
-                    lastCenter1K = await classifyCrop1K(video, vw * 0.20, vh * 0.15, vw * 0.60, vh * 0.70);
+                const preds = await cocoModel.detect(video, 20, Math.max(0.16, confThresh));
+                if (useMnet1K && mobilenetModel) {
+                    const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+                    for (const p of preds.slice(0, 3)) {
+                        const c1k = await classifyCrop1K(video, p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3]);
+                        if (c1k) {
+                            p.fine = c1k.label;
+                            if (c1k.learned) { p.class = c1k.label; p.score = Math.max(p.score, c1k.prob); }
+                        }
+                    }
+                    if (!preds.length || webcamTick % 3 === 1) {
+                        lastCenter1K = await classifyCrop1K(video, vw * 0.20, vh * 0.15, vw * 0.60, vh * 0.70);
+                    }
+                    if (!preds.length && lastCenter1K) {
+                        preds.push({class: lastCenter1K.label, score: lastCenter1K.prob, bbox: [vw * 0.22, vh * 0.16, vw * 0.56, vh * 0.68]});
+                    }
                 }
-                if (!preds.length && lastCenter1K && useMnet1K) {
-                    const vw = video.videoWidth, vh = video.videoHeight;
-                    preds.push({class: lastCenter1K.label, score: lastCenter1K.prob, bbox: [vw * 0.22, vh * 0.16, vw * 0.56, vh * 0.68]});
-                } else if (preds.length && lastCenter1K) {
-                    preds[0].fine = lastCenter1K.label;
-                }
+                lastWebcamPreds = preds;
+                lastAiMs = performance.now() - t0;
+            } finally { aiBusy = false; }
+        }
+        function renderLoop() {
+            if (!isWebcam) return;
+            if (video.readyState >= 2) {
+                if (!aiBusy) runWebcamAi();
                 const now = performance.now();
                 const fps = 1000.0 / Math.max(16, now - lastT);
                 lastT = now;
-                renderFrameAndOverlay(video, preds, now - t0, fps);
+                renderFrameAndOverlay(video, lastWebcamPreds, lastAiMs, fps);
             }
-            requestAnimationFrame(loop);
+            requestAnimationFrame(renderLoop);
         }
-        loop();
+        renderLoop();
     } catch (err) {
         document.getElementById('stream-status').style.display = 'block';
         document.getElementById('stream-status').textContent = 'Webcam unavailable — using Multi-Object Demo Photo.';
@@ -681,7 +772,14 @@ async function lookupWikiAndImages() {
         const cd = await cr.json();
         const pages = Object.values((cd.query && cd.query.pages) || {});
         const urls = pages.map(p => p.imageinfo && p.imageinfo[0] && (p.imageinfo[0].thumburl || p.imageinfo[0].url)).filter(Boolean).slice(0, 6);
-        imgsDiv.innerHTML = urls.length ? urls.map(u => '<img src="' + u + '" style="width:100%;height:78px;object-fit:cover;border-radius:6px;border:1px solid #222b46;">').join('') : '<div style="color:#64748b;font-size:11px;">No Wikimedia thumbnails found.</div>';
+        imgsDiv.innerHTML = urls.length ? urls.map(u => '<img crossorigin="anonymous" src="' + u + '" style="width:100%;height:78px;object-fit:cover;border-radius:6px;border:1px solid #222b46;">').join('') : '<div style="color:#64748b;font-size:11px;">No Wikimedia thumbnails found.</div>';
+        // Automatically learn Wikimedia images visually into the 1024-D Browser Neural Memory!
+        urls.slice(0, 3).forEach(u => {
+            const wi = new Image();
+            wi.crossOrigin = 'anonymous';
+            wi.onload = () => { trainEmbeddingFromCrop(q, wi, 0, 0, wi.naturalWidth, wi.naturalHeight, isLiv); };
+            wi.src = u;
+        });
 
         if (groqKey) {
             groqDiv.innerHTML = '<span style="color:#38bdf8;">Synthesizing Google Lens intelligence via Groq AI…</span>';
@@ -780,11 +878,25 @@ function drawTcCanvas() {
         }
     });
 })();
-function saveTcSample(isNeg) {
+async function saveTcSample(isNeg) {
     if (!tcSnapImg) return;
     const cond = isNeg ? 'negative' : document.getElementById('tc-cond').value;
     const mis = isNeg ? 'hard_negative' : document.getElementById('tc-mistake').value;
-    const note = document.getElementById('tc-note').value.trim() || (isNeg ? '0 boxes hard negative' : tcBoxes.length + ' verified boxes');
+    let trainedVecs = 0;
+    if (!isNeg && tcBoxes.length) {
+        for (const b of tcBoxes) {
+            const clsName = tcClasses[b.cls_id] || b.label || 'object';
+            const ok = await trainEmbeddingFromCrop(
+                clsName, tcSnapImg,
+                b.x1 * (tcSnapImg.naturalWidth / Math.max(1, tcImgW)),
+                b.y1 * (tcSnapImg.naturalHeight / Math.max(1, tcImgH)),
+                Math.max(16, (b.x2 - b.x1) * (tcSnapImg.naturalWidth / Math.max(1, tcImgW))),
+                Math.max(16, (b.y2 - b.y1) * (tcSnapImg.naturalHeight / Math.max(1, tcImgH)))
+            );
+            if (ok) trainedVecs++;
+        }
+    }
+    const note = document.getElementById('tc-note').value.trim() || (isNeg ? '0 boxes hard negative' : tcBoxes.length + ' verified boxes (' + trainedVecs + ' neural vecs trained)');
     tcLogs.unshift({time: new Date().toLocaleTimeString(), cond, mis, note});
     document.getElementById('tc-log-list').innerHTML = tcLogs.map(l =>
         '<div style="background:#0d101d;padding:5px 8px;border-radius:5px;border-left:2px solid #4ade80;"><b>[' + l.time + ']</b> ' + l.cond + ' · ' + l.mis + ' → ' + l.note + '</div>'
@@ -818,7 +930,7 @@ function downloadYoloExport() {
     step();
 })();
 
-window.addEventListener('DOMContentLoaded', () => { syncGroqBtn(); syncTcClasses(); detectSamplePhoto(); });
+window.addEventListener('DOMContentLoaded', () => { syncGroqBtn(); syncLearnedBadge(); syncTcClasses(); detectSamplePhoto(); });
 </script>
 </body>
 </html>

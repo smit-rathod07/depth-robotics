@@ -34,13 +34,21 @@ class CustomFineTuner:
         self.on_model_ready = on_model_ready
         self.lens_engine = lens_engine
         self.on_classes_changed = on_classes_changed
-        self.dataset_dir = os.path.join(base_dir, "datasets", "everyday_objects")
+        ow_dir = os.path.join(base_dir, "datasets", "openworld_20")
+        univ_dir = os.path.join(base_dir, "datasets", "universal_objects")
+        ev_dir = os.path.join(base_dir, "datasets", "everyday_objects")
+        if os.path.exists(os.path.join(ow_dir, "data.yaml")):
+            self.dataset_dir = ow_dir
+        elif os.path.exists(os.path.join(univ_dir, "data.yaml")):
+            self.dataset_dir = univ_dir
+        else:
+            self.dataset_dir = ev_dir
         self.yaml_path = os.path.join(self.dataset_dir, "data.yaml")
         self.classes_json_path = os.path.join(self.dataset_dir, "classes.json")
         self.log_json_path = os.path.join(self.dataset_dir, "correction_log.json")
         self.log_csv_path = os.path.join(self.dataset_dir, "correction_log.csv")
         self.metrics_path = os.path.join(self.dataset_dir, "benchmark_metrics.json")
-        self.output_weights = os.path.join(base_dir, "weights", "everyday_best.pt")
+        self.output_weights = os.path.join(base_dir, "weights", "universal_best.pt")
 
         for sub in ("train", "val", "test", "staging"):
             os.makedirs(os.path.join(self.dataset_dir, "images", sub), exist_ok=True)
@@ -400,8 +408,8 @@ class CustomFineTuner:
                 dataset_dir=self.dataset_dir,
                 base_weights=base_weights,
                 epochs=epochs,
-                imgsz=384,
-                batch=8,
+                imgsz=512,
+                batch=12,
                 eval_baseline=True,
                 epoch_callback=on_epoch_end,
             )

@@ -42,9 +42,9 @@
 
 ![Unseen Test Generalization and Latency Comparison](assets/benchmark_comparison.png)
 
-* **Unseen Test Set (`n=33`, strictly held-out from training):**
-  * **Naive unfrozen small fine-tune (`yolo11n`):** `0.227` mAP50, `24.4%` Precision, `339` False Positives (catastrophic forgetting).
-  * **Frozen-backbone transfer learning (`yolo11m, freeze=10`):** **`0.593` mAP50**, **`77.3%` Precision**, **`16` False Positives** (beating untouched COCO baseline Precision `72.6%`).
+* **Unseen Open-World Test Set (`n=57` held-out images across 25 internet-learned Living, Non-Living & Engineering classes + Hard Negatives):**
+  * **Untouched Pretrained COCO (`yolo11m.pt` on these 25 new classes):** `0.0%` F1 (`0/61` detected).
+  * **Trained Open-World Universal Model (`weights/universal_best.pt`, `yolo11m`, `imgsz=512`, 40 epochs on MPS):** **`74.2%` Val mAP50 (`81.7%` Val Precision)** and **`64.7%` Unseen Test mAP50 (`63.0%` Test Recall, `50.8%` mAP50-95)** at `26.1 ms` inference — fused alongside untouched `YOLO11m (80 COCO)` + `OpenImages V7 (600)` + `YOLOE (4,585)` + **`493` CLIP ViT-B/32 Vector Prototypes**.
 * **Tilted 2D Spoof vs. 3D Live Human Test:**
   * Tilted flat screen/photo (even with detected Face + Pose): **`R² = 1.00`, residual `σZ = 0.000`** $\rightarrow$ Rejected as `FLAT_PHOTO`.
   * Real sitting human: **`ΔZ = -2.06`, relief `0.42`, `R² = 0.02`** $\rightarrow$ Confirmed `LIVE_PERSON`.

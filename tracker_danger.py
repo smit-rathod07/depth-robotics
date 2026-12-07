@@ -171,7 +171,7 @@ class ObjectTracker:
             for k in dets:
                 kl = k["label"].lower()
                 same_group = (dl == kl) or (dl in eyewear and kl in eyewear)
-                if same_group and compute_iou(d["box"], k["box"]) > 0.45:
+                if same_group and compute_iou(d["box"], k["box"]) > 0.34:
                     is_dup = True
                     break
             if not is_dup:

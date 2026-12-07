@@ -132,6 +132,7 @@ class FusionDetector:
 
         self.custom_model: YOLO | None = None
         for cand_pt in (
+            os.path.join(base_dir, "weights", "universal_best.pt"),
             os.path.join(base_dir, "custom_yolo.pt"),
             os.path.join(base_dir, "weights", "everyday_best.pt"),
         ):
@@ -167,9 +168,15 @@ class FusionDetector:
         return self.speed_mode
 
     def _filter_world_classes(self, classes: list[str]) -> list[str]:
+        seed_universal = [
+            "human face", "eyeglasses", "wristwatch", "headphones", "coffee mug", "pen",
+            "wallet", "keys", "desk lamp", "camera", "microphone", "arduino", "raspberry pi",
+            "electric motor", "multimeter", "screwdriver", "houseplant", "flower", "guitar",
+            "shoes", "jacket", "tablet", "charger", "bluetooth speaker", "notebooks",
+        ]
         filtered = []
         seen = set()
-        for c in classes:
+        for c in list(classes) + seed_universal:
             cl = str(c).strip().lower()
             if not cl or cl in seen:
                 continue
@@ -177,7 +184,7 @@ class FusionDetector:
                 continue
             seen.add(cl)
             filtered.append(cl)
-        return filtered or ["eyeglasses", "cap", "watch", "pen", "headphones"]
+        return filtered[:48] or seed_universal[:24]
 
     def queue_class_update(self, classes: list[str]) -> None:
         filtered = self._filter_world_classes(classes)
@@ -216,10 +223,10 @@ class FusionDetector:
                 self._pending_classes = None
                 self._cached_world_res = None
 
-            coco_sz = 384 if self.speed_mode == "fluent" else 512
-            world_sz = 384 if self.speed_mode == "fluent" else 448
+            coco_sz = 512 if self.speed_mode == "fluent" else 640
+            world_sz = 448 if self.speed_mode == "fluent" else 512
             prof = self.detector_profile
-            slot = self._frame_idx % 4  # Rotate secondary experts evenly so MPS never stalls!
+            slot = self._frame_idx % 3  # Rotate secondary experts rapidly so boxes never go stale
 
             coco_res = None
             world_res = None
@@ -241,20 +248,20 @@ class FusionDetector:
             if prof == "universal":
                 # Rotate 1 secondary expert per cycle while keeping cached detections active
                 if self.oiv7_model is not None:
-                    if self._cached_oiv7_res is None or slot == 0 or (self.speed_mode == "precision" and slot == 2):
+                    if self._cached_oiv7_res is None or slot == 0 or self.speed_mode == "precision":
                         self._cached_oiv7_res = self.oiv7_model.predict(
                             bgr_frame,
                             device=self.device,
-                            conf=max(0.20, conf_threshold - 0.04),
+                            conf=max(0.18, conf_threshold - 0.05),
                             iou=0.45,
-                            imgsz=384 if self.speed_mode == "fluent" else 448,
+                            imgsz=448 if self.speed_mode == "fluent" else 512,
                             half=self.use_half,
                             verbose=False,
                         )[0]
                     oiv7_res = self._cached_oiv7_res
 
                 run_w_now = (run_world is True) or (self._cached_world_res is None) or (
-                    (slot == 1) if self.speed_mode == "fluent" else (slot in (1, 3))
+                    (slot == 1) if self.speed_mode == "fluent" else True
                 )
                 if run_w_now:
                     self._cached_world_res = self.world_model.predict(
@@ -269,15 +276,15 @@ class FusionDetector:
 
                 if self.yoloe_model is not None:
                     run_oe_now = (self._cached_yoloe_res is None) or (
-                        (slot == 2) if self.speed_mode == "fluent" else (slot in (0, 2))
+                        (slot == 2) if self.speed_mode == "fluent" else True
                     )
                     if run_oe_now:
                         self._cached_yoloe_res = self.yoloe_model.predict(
                             bgr_frame,
                             device=self.device,
-                            conf=max(0.22, conf_threshold - 0.02),
+                            conf=max(0.20, conf_threshold - 0.03),
                             iou=0.45,
-                            imgsz=384 if self.speed_mode == "fluent" else 448,
+                            imgsz=448 if self.speed_mode == "fluent" else 512,
                             verbose=False,
                         )[0]
                     yoloe_res = self._cached_yoloe_res
@@ -286,21 +293,21 @@ class FusionDetector:
                 custom_res = self.custom_model.predict(
                     bgr_frame,
                     device=self.device,
-                    conf=max(0.25, conf_threshold),
+                    conf=max(0.22, conf_threshold),
                     iou=0.45,
-                    imgsz=384 if self.speed_mode == "fluent" else 448,
+                    imgsz=512,
                     half=self.use_half,
                     verbose=False,
                 )[0]
             elif prof == "universal" and self.custom_model is not None and len(getattr(self.custom_model, "names", {})) > 5:
-                # Only fuse custom model in universal mode once trained beyond the 5-class COCO overlap
-                if slot == 3 or self.speed_mode == "precision":
+                # Run fine-tuned universal model every 2nd tick in fluent (or every tick in precision)
+                if getattr(self, "_cached_custom_res", None) is None or (self._frame_idx % 2 == 0) or self.speed_mode == "precision":
                     self._cached_custom_res = self.custom_model.predict(
                         bgr_frame,
                         device=self.device,
-                        conf=max(0.28, conf_threshold),
+                        conf=max(0.24, conf_threshold - 0.02),
                         iou=0.45,
-                        imgsz=384 if self.speed_mode == "fluent" else 448,
+                        imgsz=512,
                         half=self.use_half,
                         verbose=False,
                     )[0]
@@ -358,7 +365,7 @@ class FusionDetector:
         candidates.sort(key=lambda d: d["rank_score"], reverse=True)
         fused: list[dict] = []
         for cand in candidates:
-            if any(_same_semantic_group(cand["label"], k["label"]) and _box_iou(cand["box"], k["box"]) > 0.45 for k in fused):
+            if any(_same_semantic_group(cand["label"], k["label"]) and _box_iou(cand["box"], k["box"]) > 0.34 for k in fused):
                 continue
             cand.pop("rank_score", None)
             # Instant Google-Lens CLIP vector refinement on learned custom/web concepts

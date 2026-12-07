@@ -1516,7 +1516,7 @@ def main():
 
             # 1. Time-sliced Depth Estimation
             td0 = time.time()
-            depth_period = 3 if is_fluent else 2
+            depth_period = 4 if is_fluent else 2
             if processed_depth_map is None or (ai_frame_idx % depth_period == 1):
                 d_map = depth_est.estimate(work_frame)
                 with async_lock:
