@@ -430,13 +430,20 @@ class FusionDetector:
         if custom_res is not None and self.custom_model is not None:
             collect(custom_res, self.custom_model.names, "custom", bonus=0.02)
 
-        # Suppress redundant shirt/neckband/apparel parts overlapping a confirmed person
+        # Suppress redundant apparel parts inside a person, false eyebrow "eyeglasses" <0.48,
+        # and hand-on-chin false "phone" <0.72 overlapping a detected face
         person_boxes = [c["box"] for c in candidates if c["label"].lower() == "person" and c["confidence"] >= 0.50]
+        face_boxes = [c["box"] for c in candidates if c["label"].lower() == "human face" and c["confidence"] >= 0.45]
 
         candidates.sort(key=lambda d: d["rank_score"], reverse=True)
         fused: list[dict] = []
         for cand in candidates:
             lbl_low = cand["label"].lower()
+            if lbl_low in ("eyeglasses", "spectacles") and cand["confidence"] < 0.48:
+                continue
+            if lbl_low in ("phone", "cell phone") and cand["confidence"] < 0.72 and face_boxes:
+                if any(_box_containment(cand["box"], fb) > 0.35 for fb in face_boxes):
+                    continue
             if lbl_low in APPAREL_NOISE_LABELS and person_boxes:
                 if any(_box_containment(cand["box"], pb) > 0.55 for pb in person_boxes):
                     continue
