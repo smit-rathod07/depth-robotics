@@ -1525,10 +1525,10 @@ def main():
             else:
                 d_map = processed_depth_map
 
-            # 2. Time-sliced Pose & Facial Landmark Analysis
+            # 2. Time-sliced Pose & Facial Landmark Analysis (keep aligned every 2nd cycle)
             tp0 = time.time()
-            run_pose_now = (ai_frame_idx % 2 == 1) if is_fluent else True
-            run_face_now = (ai_frame_idx % 4 == 1) if is_fluent else (ai_frame_idx % 2 == 1)
+            run_pose_now = (ai_frame_idx % 2 == 1)
+            run_face_now = (ai_frame_idx % 2 == 1)
             if run_pose_now or run_face_now:
                 pf = pose_expr.analyze(
                     work_frame,
@@ -1542,18 +1542,24 @@ def main():
                         processed_pose_data["faces"] = pf.get("faces", [])
                 pose_ms_val = (time.time() - tp0) * 1000.0
 
-            # 3. Universal 5-Way Fused Detection + CLIP Lens Vector Memory
+            # 3. Synchronized 640px/512px Multi-Backbone Detection
             ty0 = time.time()
-            run_world_now = (ai_frame_idx % 3 == 0) if is_fluent else True
             raw_dets = fusion_detector.detect(
                 work_frame,
                 conf_threshold=conf_threshold,
                 memory=memory,
                 reid_gallery=reid_gallery,
-                run_world=run_world_now,
+                run_world=(ai_frame_idx % 4 == 0),
                 lens_engine=lens_engine,
             )
             yolo_ms_val = (time.time() - ty0) * 1000.0
+
+            # Collect confirmed face/eyewear boxes from OIV7/Custom so LivenessVerifier never
+            # misclassifies a real sideways/tilted person as "clothing" when MediaPipe blinks
+            aux_face_boxes = [
+                d["box"] for d in raw_dets
+                if d["label"].lower() in ("human face", "eyeglasses") and d["confidence"] >= 0.45
+            ]
 
             # 4. Multi-Modal 3D Liveness & Anti-False-Positive Filter
             # Evaluates plane R^2 planarity (even tilted photos), depth relief, FG-BG step,
@@ -1567,7 +1573,7 @@ def main():
                     box_delta = flow_tracker.predict_box_delta(d["box"])
                     f_mag = math.hypot(box_delta[0], box_delta[1]) if box_delta is not None else None
                     l_res = liveness_verifier.verify_person(
-                        d["box"], d_map, work_frame, processed_pose_data, flow_mag=f_mag
+                        d["box"], d_map, work_frame, processed_pose_data, flow_mag=f_mag, aux_face_boxes=aux_face_boxes
                     )
                     d["is_live_human"] = l_res.is_live_human
                     d["pose_action"] = l_res.action_pose

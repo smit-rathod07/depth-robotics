@@ -48,6 +48,7 @@ class LivenessVerifier:
         bgr_frame: np.ndarray,
         pose_data: dict,
         flow_mag: float | None = None,
+        aux_face_boxes: list[list[int]] | None = None,
     ) -> LivenessResult:
         h, w = bgr_frame.shape[:2]
         x1, y1, x2, y2 = [int(v) for v in box]
@@ -58,7 +59,7 @@ class LivenessVerifier:
         bw = x2 - x1
         bh = y2 - y1
 
-        # ── 1. Facial Landmark Presence (MediaPipe 468-mesh) ────────────────
+        # ── 1. Facial Landmark Presence (MediaPipe 468-mesh + OIV7 face/glasses fallback) ──
         faces = pose_data.get("faces", [])
         face_confirmed = False
         for f in faces:
@@ -66,6 +67,13 @@ class LivenessVerifier:
             if x1 <= fcx <= x2 and y1 <= fcy <= y2:
                 face_confirmed = True
                 break
+        if not face_confirmed and aux_face_boxes:
+            for fb in aux_face_boxes:
+                fcx = (fb[0] + fb[2]) * 0.5
+                fcy = (fb[1] + fb[3]) * 0.5
+                if x1 <= fcx <= x2 and y1 <= fcy <= y1 + bh * 0.72:
+                    face_confirmed = True
+                    break
 
         # ── 2. Anatomical Pose Skeleton Check (COCO 17 keypoints) ───────────
         poses = pose_data.get("poses", [])
